@@ -21,6 +21,32 @@ fn equality_is_independent_of_read_boundaries() {
 }
 
 #[test]
+fn interrupted_read_does_not_discard_a_partial_chunk() {
+    struct InterruptedOnce(bool);
+
+    impl Read for InterruptedOnce {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            if std::mem::replace(&mut self.0, false) {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            Ok(0)
+        }
+    }
+
+    let interrupted = (&b"a"[..]).chain(InterruptedOnce(true)).chain(&b"bcd"[..]);
+    assert_eq!(
+        buffered_readers_equal(
+            (Path::new("left"), interrupted),
+            (Path::new("right"), &b"abcd"[..]),
+            4,
+            None,
+        )
+        .unwrap(),
+        Some(true)
+    );
+}
+
+#[test]
 fn cancellation_between_chunks_stops_before_the_next_read() {
     struct CancelAfterChunk<'a>(&'a AtomicBool);
 
