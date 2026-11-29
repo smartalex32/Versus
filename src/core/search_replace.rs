@@ -278,8 +278,22 @@ where
                 emit(SearchEvent::Complete { cancelled: true });
                 return Ok(false);
             }
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(error) => {
+                    let error = CompareError::io(&directory, error);
+                    if directory == root {
+                        return Err(error);
+                    }
+                    if !emit(SearchEvent::Unreadable(error)) {
+                        return Ok(false);
+                    }
+                    // A failed iterator can keep returning the same error.
+                    break;
+                }
+            };
             if !search_entry(
-                item.map_err(|error| CompareError::io(&directory, error)),
+                entry,
                 &mut todo,
                 side,
                 matcher,
@@ -297,7 +311,7 @@ where
 }
 
 fn search_entry<F>(
-    entry: Result<fs::DirEntry, CompareError>,
+    entry: fs::DirEntry,
     todo: &mut Vec<PathBuf>,
     side: usize,
     matcher: &Regex,
@@ -310,7 +324,7 @@ fn search_entry<F>(
 where
     F: FnMut(SearchEvent) -> bool,
 {
-    let result = entry.and_then(|entry| {
+    let result = (|| {
         let path = entry.path();
         let metadata =
             fs::symlink_metadata(&path).map_err(|error| CompareError::io(&path, error))?;
@@ -329,7 +343,7 @@ where
             );
         }
         Ok(true)
-    });
+    })();
     result.unwrap_or_else(|error| emit(SearchEvent::Unreadable(error)))
 }
 

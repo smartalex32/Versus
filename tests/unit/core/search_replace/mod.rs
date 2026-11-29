@@ -155,7 +155,7 @@ fn deleted_listed_file_reports_a_skip_and_continues() {
     fs::remove_file(&path).unwrap();
     let mut events = Vec::new();
     assert!(search_entry(
-        Ok(entry),
+        entry,
         &mut Vec::new(),
         0,
         &Regex::new("^$").unwrap(),
@@ -171,6 +171,25 @@ fn deleted_listed_file_reports_a_skip_and_continues() {
     assert!(
         matches!(events.as_slice(), [SearchEvent::Unreadable(error)] if error.path.as_ref() == Some(&path))
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_file_that_disappears_before_loading_cannot_match_as_empty_text() {
+    let root = temp("missing-before-load");
+    let path = root.join("removed");
+    let error = search_file(
+        &path,
+        0,
+        &Regex::new("^$").unwrap(),
+        &mut 1,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut |event| panic!("unexpected search event: {event:?}"),
+    )
+    .unwrap_err();
+    assert_eq!(error.path.as_ref(), Some(&path));
     fs::remove_dir_all(root).unwrap();
 }
 

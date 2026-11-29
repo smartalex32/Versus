@@ -170,8 +170,10 @@ distinct state changes.
   undoable in-memory transaction, honoring regex captures and literal replacement
   semantics. Remaining hits shall be remapped through exact byte edits without
   searching replacement text. There shall be no separate preview/Apply UI step.
-- **FND-06:** Partial, cancelled, failed or stale searches shall not authorize
-  replacement. All transaction participants shall validate before publication.
+- **FND-06:** Searches that have yet to finish, are cancelled, have failed or
+  are stale shall not authorize replacement. A completed scan can report skipped
+  items as specified by FND-04. All transaction participants shall validate
+  before publication.
   Refreshed clean editor text shall be reconciled on staged clones; dirty or
   conflicting identities shall fail safely. Batch undo/redo shall be atomic across
   participating files and require undoing newer participating edits first.
