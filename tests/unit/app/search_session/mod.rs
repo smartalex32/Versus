@@ -5,7 +5,11 @@ fn file(path: &str, identity: &str, text: &str) -> WorkingFile {
     WorkingFile {
         path: Some(path.into()),
         identity: Some(identity.into()),
-        text: text.into(),
+        content: {
+            let mut c = versus::DocumentText::new("");
+            c.set_text(text);
+            c
+        },
         encoding: TextEncoding::Utf8 { bom: false },
         fingerprint: FileFingerprint::Missing,
     }
@@ -59,7 +63,7 @@ fn next_previews_only_the_first_selected_hit_in_result_order() {
         true,
     )
     .unwrap();
-    assert_eq!(preview.changes[0].after, "bar foo");
+    assert_eq!(preview.changes[0].after.as_ref(), "bar foo");
     assert_eq!(preview.changes[0].hit_ids, vec![1]);
 }
 
@@ -84,7 +88,10 @@ fn advancing_consumes_applied_hits_and_shifts_remaining_utf8_ranges() {
             matched: "foo".into(),
         },
     ];
-    results.files[0].working_file.text = "foo\ncafé\nfoo".into();
+    results.files[0]
+        .working_file
+        .content
+        .set_text("foo\ncafé\nfoo");
     let selected = BTreeSet::from([1, 2]);
     let mut working = BTreeMap::new();
     working.insert(
@@ -100,7 +107,11 @@ fn advancing_consumes_applied_hits_and_shifts_remaining_utf8_ranges() {
         true,
     )
     .unwrap();
-    working.get_mut(&PathBuf::from("left.txt")).unwrap().text = "quux\ncafé\nfoo".into();
+    working
+        .get_mut(&PathBuf::from("left.txt"))
+        .unwrap()
+        .content
+        .set_text("quux\ncafé\nfoo");
     let mut selected = selected;
     advance_results(&mut results, &mut selected, &preview, &working).unwrap();
     assert_eq!(results.files[0].hits[0].id, 2);
@@ -118,7 +129,7 @@ fn advancing_consumes_applied_hits_and_shifts_remaining_utf8_ranges() {
     )
     .unwrap();
     assert_eq!(next.changes[0].hit_ids, vec![2]);
-    assert_eq!(next.changes[0].after, "quux\ncafé\nquux");
+    assert_eq!(next.changes[0].after.as_ref(), "quux\ncafé\nquux");
 }
 
 #[test]
@@ -153,7 +164,11 @@ fn advancing_keeps_aliases_and_does_not_add_matches_from_replacement_text() {
         true,
     )
     .unwrap();
-    working.get_mut(&PathBuf::from("left.txt")).unwrap().text = "foofoo foo".into();
+    working
+        .get_mut(&PathBuf::from("left.txt"))
+        .unwrap()
+        .content
+        .set_text("foofoo foo");
     advance_results(&mut results, &mut selected, &preview, &working).unwrap();
     assert_eq!(results.files.len(), 2);
     assert!(
@@ -194,7 +209,11 @@ fn stale_working_copy_fails_without_changing_results() {
         true,
     )
     .unwrap();
-    working.get_mut(&PathBuf::from("left.txt")).unwrap().text = "changed".into();
+    working
+        .get_mut(&PathBuf::from("left.txt"))
+        .unwrap()
+        .content
+        .set_text("changed");
     let mut selected = selected;
     assert!(advance_results(&mut results, &mut selected, &preview, &working).is_err());
     assert_eq!(results, original);

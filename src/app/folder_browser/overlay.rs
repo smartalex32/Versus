@@ -272,7 +272,7 @@ pub(super) fn compare_overlay_files(
                 (None, None) => continue,
                 (Some(left), Some(right)) => {
                     let comparison = compare_loaded_text(
-                        [&left.text, &right.text],
+                        [left.text(), right.text()],
                         cancellation,
                         &options,
                         [&[], &[]],

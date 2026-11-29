@@ -8,6 +8,16 @@ This guide follows text from a working copy through edits and replacement transa
 
 [`src/app/interactive_view.rs`](../../src/app/interactive_view.rs) coordinates the active pair and retains documents across navigation. Its `document.rs` and `history.rs` child modules are the first stops for document lifetime, aliases, canonical identity, and history behavior. Editor projection is display state; it must not silently replace canonical document contents.
 
+Each physical identity maps to one retained document in `TwoWayWorkspace`. Workspace sides select document IDs, so two path aliases see the same edit and history immediately. The view retains native save paths, encodings and exact byte fingerprints alongside those IDs. Search, save and diff workers take immutable text versions. A save completion advances the baseline to the version written, even if typing has already created another version.
+
+Current text, the saved baseline and undo/redo entries share immutable allocations. When either current or saved text changes, equal content reuses the saved allocation. Dirty queries then require one pointer comparison. Editing and checking equality at mutation time can still require work proportional to the document size.
+
+### 32 MiB memory measurement
+
+The ignored `large_document_snapshot_peak_rss` test loads a 32 MiB single-line UTF-8 file and an empty peer, activates the pair, keeps a working-file export alive, replaces one byte, and takes another export. It verifies both versions and queries dirty state. On arm64 macOS with Rust 1.95 and the debug test profile, maximum process RSS fell from **683.75 MiB** at `5927bf45` to **171.69 MiB** with shared document snapshots (74.9% lower). Both runs used the same file, edit and snapshot lifetimes. The measurement includes loading and retained history. It excludes GUI painting, filesystem save and search traversal.
+
+To repeat it on macOS, build with `cargo test --bin versus --locked --offline --no-run`, then pass the printed test executable to `/usr/bin/time -l` with arguments `large_document_snapshot_peak_rss --ignored`. The test harness runs in its own process, so compiler memory is excluded.
+
 ## Editing and transfers
 
 Editor events are handled through the app's interactive view, which applies operations to the core workspace. Inline transfers and accept-all operations should remain undoable workspace transactions. When changing editor presentation, check whether projection/remapping code translates the visible text position back to canonical content and cursor positions; paint-only comparison decoration should not become document data.
@@ -42,7 +52,11 @@ To trace a replacement through the code:
 
 ## Saving
 
-A change to a working copy is not a disk write. Explicit save actions are coordinated in `InteractiveView`; folder-wide saves are coordinated through `FolderBrowser`'s `save.rs`. Core writing and external-change protection belong to [`src/core/work_files.rs`](../../src/core/work_files.rs) and its safe-save helpers.
+A change to a working copy is not a disk write. Explicit save actions are coordinated in `InteractiveView`; folder-wide saves are coordinated through `FolderBrowser`'s `save.rs`. Working-file identity, encoding and exact-byte checks belong to [`src/core/work_files.rs`](../../src/core/work_files.rs).
+
+CLI output, working files and recent history share [`src/core/replacement.rs`](../../src/core/replacement.rs). It syncs staged bytes before publication and attempts to sync the parent directory after success. Recent history replaces directly. When replacing a user file, Versus moves the original into a reserved directory beside the destination, checks its type and permissions, and validates the moved bytes for desktop saves. The destination is briefly vacant. Publication and rollback both require a vacant destination, so a writer claiming that name keeps its entry. A failed rollback reports the absolute path to `original` in the sibling `.versus-<pid>-<sequence>` staging directory. This fixed name keeps the recovery entry separate from `output.tmp` for every destination filename.
+
+Linux uses `renameat2(RENAME_NOREPLACE)`, macOS uses `renamex_np(RENAME_EXCL)`, and Windows uses `MoveFileExW` with write-through. When a Unix mount rejects exclusive rename, Versus checks hard-link support before moving an existing file into private staging with ordinary rename. It publishes or restores by creating an exclusive hard link from staging, then removes the private name. A mount that supports neither operation cannot safely publish a user file. Replacement preserves Rust file permissions (Unix mode or Windows read-only attribute). Other hard links continue to name the old file, and Windows ACLs and extended metadata are not explicitly copied.
 
 When changing save behavior, preserve the distinction between the path used to write and the identity used to recognize a document. Verify that failed or stale saves leave the working copy dirty, and that successful saves update the baseline from the content actually written. File-format limits and encoding rules live in the SRS and core module documentation.
 

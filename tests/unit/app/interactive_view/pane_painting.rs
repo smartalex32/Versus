@@ -7,7 +7,7 @@ use crate::app::visuals::theme::{Palette, Theme, set_theme};
 fn merge_editor_keeps_raw_tabs_syntax_and_a_clear_right_transfer_gutter() {
     let ctx = egui::Context::default();
     let mut view = view("\tfn source() {}\n", "target\n");
-    let right_chunk = view.workspace.as_ref().unwrap().chunks(TwoWaySide::Right)[0].id;
+    let right_chunk = view.workspace.chunks(TwoWaySide::Right)[0].id;
     // Run Diff is intentionally off: the editable source view still keeps
     // its syntax formatting and byte-identical TextEdit buffer.
     let output = frame(&mut view, &ctx, vec![]);
@@ -53,7 +53,11 @@ fn right_pane_wheel_updates_linked_readonly_scroll_in_the_same_frame() {
     view.diff_rows = (0..120).filter(|index| index % 3 == 0).collect();
     frame(&mut view, &ctx, vec![]).drop_without_applying_deltas();
     let right_pane = ctx
-        .read_response(egui::Id::new(("interactive-readonly-pane", 0u64, 1usize)))
+        .read_response(egui::Id::new((
+            "interactive-readonly-pane",
+            view.side_generation[1],
+            1usize,
+        )))
         .unwrap()
         .rect
         .center();
@@ -224,9 +228,9 @@ fn merge_without_diff_keeps_preferences_and_history_across_modes() {
     assert_eq!(view.diff_options, [true, true, true]);
     assert!(view.diff_job.is_none() && view.diff.is_none());
     assert_eq!(view.working_text(1), Some(result.as_str()));
-    assert!(view.workspace.as_mut().unwrap().undo());
+    assert!(view.workspace.undo());
     assert_eq!(view.working_text(1), Some("unrelated\n"));
-    assert!(view.workspace.as_mut().unwrap().redo());
+    assert!(view.workspace.redo());
     assert_eq!(view.working_text(1), Some(result.as_str()));
 }
 
@@ -256,8 +260,8 @@ fn transfer_tracks_are_outside_content_and_follow_independent_source_scrolls() {
                     .unwrap();
                 }
                 let chunks = [
-                    view.workspace.as_ref().unwrap().chunks(TwoWaySide::Left),
-                    view.workspace.as_ref().unwrap().chunks(TwoWaySide::Right),
+                    view.workspace.chunks(TwoWaySide::Left),
+                    view.workspace.chunks(TwoWaySide::Right),
                 ];
                 for _ in 0..3 {
                     frame(&mut view, &ctx, vec![]).drop_without_applying_deltas();
@@ -352,7 +356,7 @@ fn actual_gutter_arrows_copy_chunks_and_lines_without_diff() {
         let mut view = view("fn source() {\n    one();\n    two();\n}\n", "target\n");
         view.caret[1] = 1;
         let output = frame(&mut view, &ctx, vec![]);
-        let chunk = view.workspace.as_ref().unwrap().chunks(TwoWaySide::Left)[0].clone();
+        let chunk = view.workspace.chunks(TwoWaySide::Left)[0].clone();
         let arrow = ctx
             .read_response(egui::Id::new((
                 "two-way-transfer",

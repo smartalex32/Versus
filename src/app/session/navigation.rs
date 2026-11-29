@@ -39,7 +39,11 @@ impl Session {
             let mut refreshed = Self::create_file_view(
                 view.paths.clone(),
                 view.sources.clone(),
-                view.from_folders,
+                if view.from_folders {
+                    self.roots.clone()
+                } else {
+                    None
+                },
                 matches!(view.error_icon, StatusIcon::TypeMismatch),
                 ready,
                 options,

@@ -4,10 +4,9 @@
 //! that Unix paths which are not valid UTF-8 can be restored exactly.
 
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, Read, Write},
+    fs::{self, File},
+    io::{self, Read},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::selection::ComparisonMode;
@@ -112,26 +111,7 @@ impl RecentComparisons {
         }
 
         let bytes = encode(&self.entries)?;
-        let temp_path = temporary_path(path)?;
-        let result = (|| -> io::Result<()> {
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temp_path)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            replace_file(&temp_path, path)?;
-            if let Some(parent) = parent {
-                // Best-effort durability of the directory entry on platforms that support it.
-                let _ = File::open(parent).and_then(|directory| directory.sync_all());
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_file(&temp_path);
-        }
-        result
+        versus::replace_config_file(path, &bytes)
     }
 }
 
@@ -271,54 +251,6 @@ fn decode_path(cursor: &mut Cursor<'_>) -> io::Result<PathBuf> {
     {
         let _ = (length, cursor);
         invalid("this platform cannot decode recent history")
-    }
-}
-
-fn temporary_path(path: &Path) -> io::Result<PathBuf> {
-    let name = path.file_name().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "recent history path has no file name",
-        )
-    })?;
-    let nonce = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    Ok(path.with_file_name(format!(".{}.{}.tmp", name.to_string_lossy(), nonce)))
-}
-
-#[cfg(not(target_os = "windows"))]
-fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
-    fs::rename(source, destination)
-}
-
-#[cfg(target_os = "windows")]
-fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
-    use std::os::windows::ffi::OsStrExt;
-    #[link(name = "Kernel32")]
-    unsafe extern "system" {
-        fn MoveFileExW(existing: *const u16, new: *const u16, flags: u32) -> i32;
-    }
-    const MOVEFILE_REPLACE_EXISTING: u32 = 0x1;
-    const MOVEFILE_WRITE_THROUGH: u32 = 0x8;
-    let mut source_wide: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
-    let mut destination_wide: Vec<u16> = destination
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect();
-    let success = unsafe {
-        MoveFileExW(
-            source_wide.as_mut_ptr(),
-            destination_wide.as_mut_ptr(),
-            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
-        )
-    };
-    if success == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
     }
 }
 

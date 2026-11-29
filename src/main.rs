@@ -50,9 +50,15 @@ fn main() -> std::process::ExitCode {
 }
 
 fn run_merge(request: cli::MergeRequest) -> std::process::ExitCode {
-    use versus::core::{MergeHunkKind, SaveOptions, merge_three_way, save_text_safely};
+    use versus::core::{MergeHunkKind, merge_three_way_to_file};
 
-    let merge = match merge_three_way(&request.base, &request.ours, &request.theirs) {
+    let merge = match merge_three_way_to_file(
+        &request.base,
+        &request.ours,
+        &request.theirs,
+        &request.output,
+        request.overwrite,
+    ) {
         Ok(merge) => merge,
         Err(error) => {
             attach_parent_console();
@@ -60,18 +66,6 @@ fn run_merge(request: cli::MergeRequest) -> std::process::ExitCode {
             return std::process::ExitCode::from(2);
         }
     };
-    if let Err(error) = save_text_safely(
-        &request.output,
-        &merge.merged,
-        &SaveOptions {
-            overwrite: request.overwrite,
-            line_ending: versus::core::LineEnding::Preserve,
-        },
-    ) {
-        attach_parent_console();
-        eprintln!("Versus: {error}");
-        return std::process::ExitCode::from(2);
-    }
     if merge
         .hunks
         .iter()

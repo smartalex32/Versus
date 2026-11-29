@@ -55,14 +55,25 @@ bundle_rpm_license_family() {
 }
 
 bundle_runtime_sources() {
-  local source_directory source_rpm mesa_version mesa_archive
+  local source_directory source_rpm xephyr_source_rpm mesa_version mesa_archive
   local source_nevras=()
   source_directory="$build_directory/runtime-sources"
   mkdir -p "$source_directory"
+  xephyr_source_rpm="$(rpm -q --qf '%{SOURCERPM}' xorg-x11-server-Xephyr)"
   for source_rpm in "${runtime_source_rpms[@]}"; do
-    source_nevras+=("${source_rpm%.src.rpm}")
+    if test "$source_rpm" = "$xephyr_source_rpm"; then
+      # Rocky can publish the RPM before it appears in DNF's source metadata.
+      # Fetch the exact installed version from the same tree used to rebuild Xephyr.
+      curl --fail --location --retry 3 \
+        "https://download.rockylinux.org/pub/rocky/8.10/AppStream/source/tree/Packages/x/$source_rpm" \
+        --output "$source_directory/$source_rpm"
+    else
+      source_nevras+=("${source_rpm%.src.rpm}")
+    fi
   done
-  dnf download --source --destdir "$source_directory" "${source_nevras[@]}"
+  if ((${#source_nevras[@]})); then
+    dnf download --source --destdir "$source_directory" "${source_nevras[@]}"
+  fi
   for source_rpm in "${runtime_source_rpms[@]}"; do
     require_file "$source_directory/$source_rpm"
   done

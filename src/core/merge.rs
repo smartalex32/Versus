@@ -25,19 +25,72 @@ struct Edit {
     replacement: Vec<String>,
 }
 
-/// Reads bounded UTF-8 inputs and performs a conventional CLI-style three-way
+/// Reads bounded text inputs and performs a conventional CLI-style three-way
 /// merge. Conflict markers use `OURS` and `THEIRS`.
 pub fn merge_three_way(
     base: impl AsRef<Path>,
     ours: impl AsRef<Path>,
     theirs: impl AsRef<Path>,
 ) -> Result<ThreeWayDiff, CompareError> {
-    merge_three_way_text(
-        &read_text(base.as_ref(), DEFAULT_TEXT_SIZE_LIMIT)?,
-        &read_text(ours.as_ref(), DEFAULT_TEXT_SIZE_LIMIT)?,
-        &read_text(theirs.as_ref(), DEFAULT_TEXT_SIZE_LIMIT)?,
-    )
+    Ok(merge_files(base.as_ref(), ours.as_ref(), theirs.as_ref())?.0)
 }
+
+/// Writes a CLI merge using OURS's encoding and dominant line ending.
+pub fn merge_three_way_to_file(
+    base: &Path,
+    ours: &Path,
+    theirs: &Path,
+    output: &Path,
+    overwrite: bool,
+) -> Result<ThreeWayDiff, CompareError> {
+    let (merge, encoding, ending) = merge_files(base, ours, theirs)?;
+    let rendered = if ending == "\n" {
+        std::borrow::Cow::Borrowed(merge.merged.as_str())
+    } else {
+        std::borrow::Cow::Owned(merge.merged.replace('\n', ending))
+    };
+    let bytes = super::encoding::encode_text(&rendered, encoding);
+    super::save::save_bytes_safely(output, &bytes, overwrite)?;
+    Ok(merge)
+}
+
+fn merge_files(
+    base: &Path,
+    ours: &Path,
+    theirs: &Path,
+) -> Result<(ThreeWayDiff, super::TextEncoding, &'static str), CompareError> {
+    let (base, _) = read_text(base, DEFAULT_TEXT_SIZE_LIMIT)?;
+    let (ours, encoding) = read_text(ours, DEFAULT_TEXT_SIZE_LIMIT)?;
+    let (theirs, _) = read_text(theirs, DEFAULT_TEXT_SIZE_LIMIT)?;
+    Ok((
+        merge_decoded(&base, &ours, &theirs),
+        encoding,
+        dominant_ending(&ours),
+    ))
+}
+
+fn dominant_ending(text: &str) -> &'static str {
+    let endings = ["\n", "\r\n", "\r"];
+    let mut counts = [0usize; 3];
+    let mut first_seen = [usize::MAX; 3];
+    let mut bytes = text.bytes().enumerate().peekable();
+    while let Some((offset, byte)) = bytes.next() {
+        let kind = match byte {
+            b'\n' => 0,
+            b'\r' if bytes.next_if(|(_, next)| *next == b'\n').is_some() => 1,
+            b'\r' => 2,
+            _ => continue,
+        };
+        counts[kind] += 1;
+        first_seen[kind] = first_seen[kind].min(offset);
+    }
+    let winner = (0..3)
+        .filter(|&i| counts[i] > 0)
+        .max_by_key(|&i| (counts[i], std::cmp::Reverse(first_seen[i])))
+        .unwrap_or(0);
+    endings[winner]
+}
+
 /// Performs a conventional three-way merge with `OURS` / `THEIRS` conflict labels.
 ///
 /// This is intentionally independent of the desktop editing workflow.  In
@@ -48,6 +101,17 @@ pub fn merge_three_way_text(
     ours: &str,
     theirs: &str,
 ) -> Result<ThreeWayDiff, CompareError> {
+    fn strip_bom(text: &str) -> &str {
+        text.strip_prefix('\u{feff}').unwrap_or(text)
+    }
+    Ok(merge_decoded(
+        strip_bom(base),
+        strip_bom(ours),
+        strip_bom(theirs),
+    ))
+}
+
+fn merge_decoded(base: &str, ours: &str, theirs: &str) -> ThreeWayDiff {
     let base_lines = lines(base);
     let left_lines = lines(ours);
     let right_lines = lines(theirs);
@@ -140,10 +204,10 @@ pub fn merge_three_way_text(
         }
     }
     output.extend_from_slice(&base_lines[index..]);
-    Ok(ThreeWayDiff {
+    ThreeWayDiff {
         hunks,
         merged: output.join("\n"),
-    })
+    }
 }
 
 fn edits_intersect_for_merge(left: &Edit, right: &Edit) -> bool {
@@ -204,9 +268,7 @@ fn render_edits(base: &[String], start: usize, end: usize, edits: &[Edit]) -> Ve
     rendered
 }
 fn lines(text: &str) -> Vec<String> {
-    text.strip_prefix('\u{feff}')
-        .unwrap_or(text)
-        .replace("\r\n", "\n")
+    text.replace("\r\n", "\n")
         .replace('\r', "\n")
         .split('\n')
         .map(str::to_owned)

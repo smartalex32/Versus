@@ -112,6 +112,7 @@ fn ctrl_wheel_zooms_without_scrolling_and_plain_wheel_still_scrolls() {
                 cancelled: false,
                 entries: (0..200)
                     .map(|index| DirectoryEntry {
+                        right_relative_path: None,
                         relative_path: format!("entry-{index:03}.txt").into(),
                         left_size: Some(1),
                         right_size: Some(1),

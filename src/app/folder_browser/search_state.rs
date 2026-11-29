@@ -266,6 +266,11 @@ impl SearchState {
                     .get_or_insert_with(SearchResults::default)
                     .skipped_binary
                     .push(path),
+                Ok(Ok(SearchEvent::Unreadable(error))) => self
+                    .results
+                    .get_or_insert_with(SearchResults::default)
+                    .unreadable
+                    .push(error),
                 Ok(Ok(SearchEvent::Complete { cancelled })) => {
                     self.results
                         .get_or_insert_with(SearchResults::default)

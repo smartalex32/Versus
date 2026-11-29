@@ -34,6 +34,7 @@ fn one_sided_rows_render_an_aligned_placeholder() {
     app.session.tree = Some(FolderTree::from_diff(&DirectoryDiff {
         cancelled: false,
         entries: vec![DirectoryEntry {
+            right_relative_path: None,
             relative_path: "left-only.step".into(),
             left_size: Some(1024),
             right_size: None,
@@ -80,6 +81,7 @@ fn empty_folder_has_no_disclosure_and_click_only_selects_it() {
     app.session.tree = Some(FolderTree::from_diff(&DirectoryDiff {
         cancelled: false,
         entries: vec![DirectoryEntry {
+            right_relative_path: None,
             relative_path: "empty-folder".into(),
             left_size: Some(0),
             right_size: Some(0),
@@ -453,4 +455,79 @@ fn errors_use_bottom_right_summary_and_clear_only_on_pane_input() {
     )
     .drop_without_applying_deltas();
     assert!(app.session.error.is_none());
+}
+
+#[test]
+fn paired_row_displays_both_spellings_and_opens_native_paths() {
+    let fixture = SourceFixture::new();
+    let roots = [fixture.path("left"), fixture.path("right")];
+    for (root, dir, file, contents) in [
+        (&roots[0], "Docs", "Readme", "left"),
+        (&roots[1], "docs", "README", "right"),
+    ] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join(file), contents).unwrap();
+    }
+    let ctx = egui::Context::default();
+    let mut app = loaded_app();
+    app.session.roots = Some(roots);
+    let mut tree = FolderTree::from_diff(&DirectoryDiff {
+        cancelled: false,
+        entries: vec![DirectoryEntry {
+            relative_path: "Docs/Readme".into(),
+            right_relative_path: Some("docs/README".into()),
+            left_exists: true,
+            right_exists: true,
+            left_kind: Some(DirectoryEntryKind::File),
+            right_kind: Some(DirectoryEntryKind::File),
+            left_size: Some(4),
+            right_size: Some(5),
+            kind: DirectoryEntryKind::File,
+            state: DirectoryEntryState::Different,
+        }],
+    });
+    tree.expand_all();
+    let file = tree.node(std::path::Path::new("Docs/Readme")).unwrap();
+    let label = crate::app::visuals::status::tree_row_accessible_label(file, 1);
+    assert!(label.contains("README") && label.contains("name case differs"));
+    app.session.tree = Some(tree);
+    let output = render(&mut app, &ctx, vec![]);
+    let left = text_positions(&output, "Readme");
+    let right = text_positions(&output, "README");
+    assert_eq!((left.len(), right.len()), (1, 1));
+    assert!(left[0].x < right[0].x && left[0].y == right[0].y);
+    output.drop_without_applying_deltas();
+    app.session
+        .open_file("Docs/Readme".into(), [true; 2], false);
+    settle_sources(&mut app, &ctx);
+    let view = app.session.file_view.as_ref().unwrap();
+    assert_eq!(
+        view.paths,
+        [
+            fixture.path("left/Docs/Readme"),
+            fixture.path("right/docs/README")
+        ]
+    );
+    assert!(view.comparison.is_some() && view.counts[1] > 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn missing_peer_does_not_open_a_case_alias_under_another_directory() {
+    let fixture = SourceFixture::new();
+    for path in ["left/Docs", "right/docs"] {
+        std::fs::create_dir(fixture.path(path)).unwrap();
+        std::fs::write(fixture.path(path).join("file"), "content").unwrap();
+    }
+    let ctx = egui::Context::default();
+    let mut app = loaded_app();
+    app.session.roots = Some([fixture.path("left"), fixture.path("right")]);
+    // Model an exact-only directory group from a case-sensitive left source.
+    app.session
+        .open_file("Docs/file".into(), [true, false], false);
+    settle_sources(&mut app, &ctx);
+    assert_eq!(
+        app.session.file_view.as_ref().unwrap().sources,
+        [Some(fixture.path("left/Docs/file")), None]
+    );
 }

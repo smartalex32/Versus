@@ -35,6 +35,7 @@ impl TreeSide {
 pub struct TreeNode {
     pub relative_path: PathBuf,
     pub name: OsString,
+    right_relative_path: Option<PathBuf>,
     pub left: TreeSide,
     pub right: TreeSide,
     pub state: DirectoryEntryState,
@@ -42,6 +43,22 @@ pub struct TreeNode {
 }
 
 impl TreeNode {
+    pub fn side_path(&self, side: usize) -> &Path {
+        if side == 1 {
+            self.right_relative_path
+                .as_deref()
+                .unwrap_or(&self.relative_path)
+        } else {
+            &self.relative_path
+        }
+    }
+
+    pub fn name_case_differs(&self) -> bool {
+        self.left.exists
+            && self.right.exists
+            && self.side_path(0).file_name() != self.side_path(1).file_name()
+    }
+
     pub fn is_directory(&self) -> bool {
         matches!(self.left.kind, Some(DirectoryEntryKind::Directory))
             || matches!(self.right.kind, Some(DirectoryEntryKind::Directory))
@@ -96,6 +113,10 @@ impl FolderTree {
             root,
             expanded: BTreeSet::new(),
         }
+    }
+
+    pub fn node(&self, relative_path: &Path) -> Option<&TreeNode> {
+        find_node(&self.root, relative_path)
     }
 
     pub fn root(&self) -> &TreeNode {
@@ -259,8 +280,8 @@ impl DraftNode {
                 .then_with(|| a.name.cmp(&b.name))
         });
 
-        let (mut left, mut right, direct_state) = match self.entry {
-            Some(entry) => sides_from_entry(&entry),
+        let (mut left, mut right, direct_state) = match &self.entry {
+            Some(entry) => sides_from_entry(entry),
             None => (TreeSide::missing(), TreeSide::missing(), None),
         };
         for child in &children {
@@ -271,6 +292,7 @@ impl DraftNode {
         TreeNode {
             relative_path,
             name,
+            right_relative_path: self.entry.and_then(|e| e.right_relative_path),
             left,
             right,
             state,

@@ -17,8 +17,6 @@ fn failed_diff_refresh_drops_provisional_decoration_without_losing_edits() {
         )
         .unwrap();
         view.workspace
-            .as_mut()
-            .unwrap()
             .edit_bytes(TwoWaySide::Left, 0..0, "!".into())
             .unwrap();
         view.invalidate_edited_diff(0, "old\n", 0..0);
@@ -401,10 +399,7 @@ fn keyboard_redo_is_consumed_before_the_less_specific_undo_shortcut() {
 fn transfer_undo_targets_the_destination_after_source_edits() {
     let ctx = egui::Context::default();
     let mut view = view("left\n", "right\n");
-    view.workspace
-        .as_mut()
-        .unwrap()
-        .set_text(TwoWaySide::Left, "edited\n");
+    view.workspace.set_text(TwoWaySide::Left, "edited\n");
     frame(&mut view, &ctx, vec![]).drop_without_applying_deltas();
     view.selected_side = 0;
     view.caret[1] = 1;

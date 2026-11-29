@@ -59,7 +59,7 @@ pub(in crate::app) fn tree_row_accessible_label(node: &TreeNode, side: usize) ->
         return format!(
             "{} side, {}: not present on this side; {}",
             side_name(side),
-            node.relative_path.display(),
+            node.side_path(side).display(),
             state_label(&node.state)
         );
     }
@@ -71,12 +71,17 @@ pub(in crate::app) fn tree_row_accessible_label(node: &TreeNode, side: usize) ->
         None => "item",
     };
     format!(
-        "{} {}: {}, {}, {}",
+        "{} {}: {}, {}, {}{}",
         side_name(side),
         kind,
-        node.relative_path.display(),
+        node.side_path(side).display(),
         format_size(entry.size),
         state_label(&node.state),
+        if node.name_case_differs() {
+            ", name case differs"
+        } else {
+            ""
+        },
     )
 }
 

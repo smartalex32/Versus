@@ -80,6 +80,10 @@ distinct state changes.
 - **DIF-01:** Folder Diff shall recursively align entries by relative path and
   distinguish identical, different, left-only, right-only, type mismatch, and read
   error states. Shared ancestor directories shall aggregate descendant states.
+  Windows shall pair sibling names that differ only in ASCII case. If either side
+  contains multiple spellings of the same ASCII-folded name, that group shall pair
+  by exact spelling. Other platforms shall pair by exact spelling throughout.
+  Each pane shall show its native spelling and indicate paired name case differences.
   Empty folders shall be included; timestamps alone shall not establish equality.
 - **DIF-02:** Folder comparison shall use filesystem metadata and buffered content
   comparison. Symlinks shall be compared as links without recursive traversal.
@@ -97,9 +101,10 @@ distinct state changes.
   whitespace, and Ignore line endings. Ignore rules shall be independent. Inline
   Unicode whitespace shall be ignored without discarding line boundaries; strict
   ending comparison shall distinguish LF, CRLF, CR and absent final terminators.
-- **DIF-06:** Folder ignore rules shall normalize only bounded valid UTF-8 text;
-  binary, invalid UTF-8 and oversized inputs shall use byte comparison. File Diff
-  shall explain binary, unsupported encoding, oversized, unavailable or timed-out
+- **DIF-06:** File Diff and Folder ignore rules shall decode the encodings in SAV-02.
+  Folder Diff shall compare bytes when both ignore rules are off or either file
+  is binary, malformed, unsupported or oversized. File Diff shall explain
+  binary, malformed, unsupported encoding, oversized, unavailable or timed-out
   text comparisons. A missing file side shall be represented as empty.
 - **DIF-07:** Previous/Next shall navigate changed rows/files, stop at the ends,
   report the current position, and reveal collapsed folder ancestors. Filtering
@@ -158,13 +163,17 @@ distinct state changes.
   Rows shall show file, line and bounded highlighted previews, with hit exclusion.
 - **FND-04:** Search refresh shall repopulate exclusions and reread clean files;
   unsaved copies shall take precedence. Reopening shall search again. Binary,
-  unsupported text and files over the text limit shall be skipped.
+  unsupported text and files over the text limit shall be skipped. Folder Find
+  shall report unreadable descendants and continue. A completed scan permits
+  replacement of included hits from readable files. An unreadable root fails the search.
 - **FND-05:** Replace Next/All shall immediately apply included original hits as an
   undoable in-memory transaction, honoring regex captures and literal replacement
   semantics. Remaining hits shall be remapped through exact byte edits without
   searching replacement text. There shall be no separate preview/Apply UI step.
-- **FND-06:** Partial, cancelled, failed or stale searches shall not authorize
-  replacement. All transaction participants shall validate before publication.
+- **FND-06:** Searches that have yet to finish, are cancelled, have failed or
+  are stale shall not authorize replacement. A completed scan can report skipped
+  items as specified by FND-04. All transaction participants shall validate
+  before publication.
   Refreshed clean editor text shall be reconciled on staged clones; dirty or
   conflicting identities shall fail safely. Batch undo/redo shall be atomic across
   participating files and require undoing newer participating edits first.
@@ -172,11 +181,13 @@ distinct state changes.
 ### 4.5 Saving and data integrity
 
 - **SAV-01:** Save Left/Right and Save Both shall be explicit actions. Active-file
-  saves shall provide pending-content preview. Save Both shall include retained
-  dirty files changed by replacement even after the search modal is closed.
-- **SAV-02:** Interactive loads/saves shall support UTF-8 with/without BOM and
-  BOM-marked UTF-16 little/big endian within the 32 MiB text limit. Saving shall
-  retain the source encoding and edited line endings, including mixed endings.
+  saves shall preview loaded and pending content in bounded, browsable pages.
+  Each working copy shall open at its first change. Save Both shall include
+  retained dirty files changed by replacement even after the search modal is closed.
+- **SAV-02:** Diff, Merge and Find shall support UTF-8 with/without BOM and
+  BOM-marked UTF-16 little/big endian. The 32 MiB input limit counts on-disk
+  bytes, including the BOM. Interactive saves shall retain the source encoding
+  and edited line endings, including mixed endings.
 - **SAV-03:** Save shall compare the original byte fingerprint before replacing a
   destination and reject external changes. Native write destinations shall remain
   distinct from canonical history keys. Failed/cancelled saves shall retain edits.
@@ -199,7 +210,12 @@ distinct state changes.
 - **CLI-03:** `versus --merge BASE OURS THEIRS --output OUT [--overwrite]` shall run
   without a GUI, combine disjoint edits and identical concurrent edits, and emit
   `OURS`/`THEIRS` conflict markers for incompatible overlapping changes. Inputs
-  shall be bounded UTF-8 text; BOM and line endings shall be normalized for merge.
+  shall use the encodings and byte limit in SAV-02. BOM and line endings shall
+  be normalized for merge computation. The output, including conflict markers,
+  shall use OURS's encoding and BOM convention and its most frequent line ending
+  (LF, CRLF, or CR). Ties use the first observed among the tied endings. If OURS
+  has no endings, output shall use LF. Formatting shall preserve the merge
+  result's terminal newline state.
   The output shall be refused if it exists unless overwrite is explicit. Exit
   codes shall be 0 for clean output, 1 for written conflicts, and 2 for errors.
 
