@@ -47,6 +47,28 @@ impl Staging {
             }
         }
     }
+
+    fn move_aside(
+        &self,
+        destination: &Path,
+        original: &Path,
+        rename: &impl Fn(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let moved = rename(destination, original);
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if let Err(error) = &moved
+            && exclusive_unsupported(error)
+            && matches!(fs::symlink_metadata(original), Err(e) if e.kind() == io::ErrorKind::NotFound)
+        {
+            // Probe before vacating the public name. The private recovery name
+            // has never been used, so ordinary rename cannot clobber a writer.
+            let probe = self.directory.join("link-probe");
+            link_private(&self.output, &probe)?;
+            fs::remove_file(probe)?;
+            return fs::rename(destination, original);
+        }
+        moved
+    }
 }
 
 impl Drop for Staging {
@@ -117,14 +139,36 @@ pub(super) fn replace_user_file(
     validate: impl FnOnce(&Path) -> Result<(), CompareError>,
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
 ) -> Result<(), CompareError> {
-    let io_error = |e| CompareError::io(path, e);
+    let io_error = |e: io::Error| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            CompareError::io(
+                path,
+                io::Error::new(
+                    e.kind(),
+                    "destination already exists; reload or choose another output path",
+                ),
+            )
+        } else {
+            CompareError::io(path, e)
+        }
+    };
     stage_and_publish(path, bytes, io_error, |stage| {
+        // Resolve the parent once. A redirected ancestor alias must not send
+        // publication or recovery to a different directory after move-aside.
+        let leaf = path
+            .file_name()
+            .ok_or_else(|| io_error(io::ErrorKind::InvalidInput.into()))?;
+        let destination = stage.directory.parent().unwrap().join(leaf);
+        let target = destination.as_path();
+        let publish = |source: &Path| publish_private(source, target, &rename);
         if !existing {
-            return rename(&stage.output, path).map_err(io_error);
+            return publish(&stage.output).map_err(io_error);
         }
 
         let original = stage.directory.join("original");
-        let moved = rename(path, &original).map_err(io_error);
+        let moved = stage
+            .move_aside(target, &original, &rename)
+            .map_err(io_error);
         // A network server can complete a rename even if its reply is lost.
         // If the recovery entry exists, handle the error through rollback.
         if moved.is_err()
@@ -141,10 +185,10 @@ pub(super) fn replace_user_file(
             })?;
             validate(&original)?;
             fs::set_permissions(&stage.output, permissions).map_err(io_error)?;
-            rename(&stage.output, path).map_err(io_error)
+            publish(&stage.output).map_err(io_error)
         });
         if let Err(mut error) = replace {
-            if let Err(restore) = rename(&original, path) {
+            if let Err(restore) = publish(&original) {
                 return Err(CompareError {
                     message: format!(
                         "Could not save {}: {}. The original was not restored: {}. Recover it from {}",
@@ -165,8 +209,67 @@ pub(super) fn replace_user_file(
     })
 }
 
-// Never emulate exclusive rename with an existence check followed by rename.
-// Filesystems without this operation fail closed, including at move-aside.
+// The source belongs to this transaction. Never call this for a public source:
+// unlinking a reclaimed public name could delete another writer's entry.
+fn publish_private(
+    source: &Path,
+    destination: &Path,
+    rename: &impl Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    let staged = fs::symlink_metadata(source)?;
+    let result = rename(source, destination);
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Err(error) = &result {
+        // A server may have committed the rename before returning an error.
+        if matches!(fs::symlink_metadata(source), Err(e) if e.kind() == io::ErrorKind::NotFound)
+            && same_entry(&staged, destination)
+        {
+            return Ok(());
+        }
+        if exclusive_unsupported(error) {
+            link_private(source, destination)?;
+            // Publication has committed. A private cleanup error cannot undo it.
+            let _ = fs::remove_file(source);
+            return Ok(());
+        }
+    }
+    result
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn exclusive_unsupported(error: &io::Error) -> bool {
+    matches!(error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput)
+        // ENOSYS on the supported x86-64 Linux target.
+        || cfg!(target_os = "linux") && error.raw_os_error() == Some(38)
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn same_entry(staged: &fs::Metadata, destination: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(destination)
+        .is_ok_and(|entry| entry.dev() == staged.dev() && entry.ino() == staged.ino())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn link_private(source: &Path, destination: &Path) -> io::Result<()> {
+    // On Linux hard_link links the directory entry itself, including a symlink
+    // displaced before validation. Compare identities without following it.
+    match fs::hard_link(source, destination) {
+        Ok(()) => Ok(()),
+        Err(_) if fs::symlink_metadata(source).is_ok_and(|s| same_entry(&s, destination)) => Ok(()),
+        Err(e) if exclusive_unsupported(&e) || e.kind() == io::ErrorKind::PermissionDenied => {
+            Err(io::Error::new(
+                e.kind(),
+                format!(
+                    "exclusive rename is unavailable and a hard link could not be created ({e}); choose another writable destination"
+                ),
+            ))
+        }
+        Err(e) => Err(e),
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(super) fn rename_vacant(source: &Path, destination: &Path) -> io::Result<()> {
     use std::{

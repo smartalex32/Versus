@@ -267,7 +267,19 @@ fn save_working_file_with_rename(
         },
         rename,
     )?;
-    file.identity = Some(resolve_working_file_identity(path)?);
+    // Publication committed. Preserve the validated identity even if an alias
+    // is redirected or the output disappears before we update the baseline.
+    // On Windows a newly created file may now have canonical letter casing.
+    #[cfg(windows)]
+    let current_identity = if matches!(file.fingerprint, FileFingerprint::Missing) {
+        resolve_working_file_identity(path)
+            .ok()
+            .filter(|actual| working_file_key(actual) == working_file_key(&current_identity))
+            .unwrap_or(current_identity)
+    } else {
+        current_identity
+    };
+    file.identity = Some(current_identity);
     file.content.mark_saved_text(file.content.snapshot());
     file.fingerprint = FileFingerprint::Bytes(bytes.into());
     Ok(())

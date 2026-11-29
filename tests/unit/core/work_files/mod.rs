@@ -5,7 +5,7 @@ fn temp(name: &str) -> PathBuf {
     let path = std::env::temp_dir().join(format!("versus-work-{name}-{}", std::process::id()));
     let _ = fs::remove_dir_all(&path);
     fs::create_dir_all(&path).unwrap();
-    path
+    fs::canonicalize(path).unwrap()
 }
 #[test]
 fn utf16_and_external_changes_are_preserved_and_detected() {
@@ -350,5 +350,155 @@ fn ambiguous_move_error_restores_an_original_already_moved() {
     assert_eq!(fs::read(&path).unwrap(), b"baseline");
     assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
     assert!(file.is_dirty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn unsupported_exclusive_rename_uses_links_for_new_and_existing_files() {
+    let root = temp("link-save");
+    let path = root.join("output.tmp");
+    for text in ["first", "second"] {
+        let mut file = load_working_file(Some(&path)).unwrap();
+        file.content.set_text(text);
+        save_working_file_with_rename(&mut file, |_, _| {
+            // EINVAL is returned by Linux mounts lacking RENAME_NOREPLACE.
+            Err(std::io::Error::from_raw_os_error(22))
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(!file.is_dirty());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn link_publication_and_rollback_preserve_a_competing_symlink() {
+    let root = temp("link-race");
+    let path = root.join("file");
+    fs::write(&path, "original").unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    file.content.set_text("edited");
+    let err = save_working_file_with_rename(&mut file, |from, _| {
+        if from.ends_with("output.tmp") {
+            // Points at the staged inode, but is a different directory entry.
+            std::os::unix::fs::symlink(from, &path)?;
+        }
+        Err(ErrorKind::Unsupported.into())
+    })
+    .unwrap_err();
+    assert!(err.message.contains("destination already exists"));
+    assert!(fs::symlink_metadata(&path).unwrap().is_symlink());
+    assert_eq!(fs::read(err.path.unwrap()).unwrap(), b"original");
+    assert!(file.is_dirty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn link_rollback_restores_the_swapped_symlink_itself() {
+    let root = temp("link-restore-symlink");
+    let path = root.join("file");
+    let outside = root.join("other");
+    fs::write(&outside, "original").unwrap();
+    fs::write(&path, "original").unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    file.content.set_text("edited");
+    let err = save_working_file_with_rename(&mut file, |from, _| {
+        if from == path {
+            fs::remove_file(from)?;
+            std::os::unix::fs::symlink(&outside, from)?;
+        }
+        Err(ErrorKind::Unsupported.into())
+    })
+    .unwrap_err();
+    assert_eq!(err.kind, CompareErrorKind::InvalidPath);
+    assert_eq!(fs::read_link(path).unwrap(), outside);
+    assert_eq!(fs::read(outside).unwrap(), b"original");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 2);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn lost_publish_replies_accept_only_the_committed_entry() {
+    use crate::core::replacement::rename_vacant;
+    let root = temp("lost-publish");
+    let path = root.join("file");
+    for linked in [true, false] {
+        let mut file = load_working_file(Some(&path)).unwrap();
+        file.content
+            .set_text(if linked { "linked" } else { "renamed" });
+        save_working_file_with_rename(&mut file, |from, to| {
+            if from.ends_with("output.tmp") && linked {
+                // Simulate a committed LINK whose retransmission gets EEXIST.
+                fs::hard_link(from, to)?;
+                return Err(ErrorKind::Unsupported.into());
+            }
+            rename_vacant(from, to)?;
+            if from.ends_with("output.tmp") {
+                return Err(std::io::Error::other("lost rename reply"));
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), file.text());
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        assert!(!file.is_dirty());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn redirecting_an_ancestor_during_publication_keeps_the_validated_identity() {
+    use crate::core::replacement::rename_vacant;
+    let root = temp("redirect-while-saving");
+    let first = root.join("first");
+    let second = root.join("second");
+    let alias = root.join("alias");
+    for parent in [&first, &second] {
+        fs::create_dir_all(parent.join("sub")).unwrap();
+    }
+    std::os::unix::fs::symlink(&first, &alias).unwrap();
+    let file_path = Path::new("sub/file.txt");
+    let path = alias.join(file_path);
+    fs::write(&path, "original").unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    let identity = file.identity.clone();
+    file.content.set_text("edited");
+    save_working_file_with_rename(&mut file, |from, to| {
+        if from.ends_with("output.tmp") {
+            fs::remove_file(&alias)?;
+            std::os::unix::fs::symlink(&second, &alias)?;
+        }
+        rename_vacant(from, to)
+    })
+    .unwrap();
+    assert_eq!(file.identity, identity);
+    assert!(!file.is_dirty());
+    assert_eq!(fs::read(first.join(file_path)).unwrap(), b"edited");
+    assert!(!second.join(file_path).exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[test]
+fn linux_syscall_and_filesystem_unsupported_errors_both_fall_back() {
+    let root = temp("unsupported-linux");
+    for errno in [38, 95] {
+        // ENOSYS, EOPNOTSUPP
+        let path = root.join(errno.to_string());
+        fs::write(&path, "original").unwrap();
+        let mut file = load_working_file(Some(&path)).unwrap();
+        file.content.set_text("edited");
+        save_working_file_with_rename(&mut file, |_, _| {
+            Err(std::io::Error::from_raw_os_error(errno))
+        })
+        .unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"edited");
+    }
     fs::remove_dir_all(root).unwrap();
 }
