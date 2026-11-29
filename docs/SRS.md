@@ -181,8 +181,9 @@ distinct state changes.
 ### 4.5 Saving and data integrity
 
 - **SAV-01:** Save Left/Right and Save Both shall be explicit actions. Active-file
-  saves shall provide pending-content preview. Save Both shall include retained
-  dirty files changed by replacement even after the search modal is closed.
+  saves shall preview loaded and pending content in bounded, browsable pages.
+  Each working copy shall open at its first change. Save Both shall include
+  retained dirty files changed by replacement even after the search modal is closed.
 - **SAV-02:** Diff, Merge and Find shall support UTF-8 with/without BOM and
   BOM-marked UTF-16 little/big endian. The 32 MiB input limit counts on-disk
   bytes, including the BOM. Interactive saves shall retain the source encoding

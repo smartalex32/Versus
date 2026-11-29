@@ -329,7 +329,7 @@ fn merge_toolbar_toggles_diff_controls_and_legends_without_resetting_edits() {
 
 #[test]
 fn preview_pages_cover_unicode_and_long_lines_without_overlap_or_truncation() {
-    use super::editing_actions::{PREVIEW_PAGE_BYTES, preview_page};
+    use super::editing_actions::{PREVIEW_PAGE_BYTES, preview_page_range};
 
     let text = format!(
         "{}🦀{}",
@@ -337,7 +337,7 @@ fn preview_pages_cover_unicode_and_long_lines_without_overlap_or_truncation() {
         "é".repeat(3000)
     );
     let pages: Vec<_> = (0..text.len().div_ceil(PREVIEW_PAGE_BYTES))
-        .map(|index| preview_page(&text, index))
+        .map(|index| &text[preview_page_range(&text, index)])
         .collect();
     assert!(
         pages
@@ -345,8 +345,8 @@ fn preview_pages_cover_unicode_and_long_lines_without_overlap_or_truncation() {
             .all(|page| page.len() <= PREVIEW_PAGE_BYTES + 3)
     );
     assert_eq!(pages.concat(), text);
-    assert_eq!(preview_page("short", 1), "");
-    assert_eq!(preview_page("", 0), "");
+    assert!(preview_page_range("short", 1).is_empty());
+    assert!(preview_page_range("", 0).is_empty());
 }
 
 #[test]
@@ -354,10 +354,12 @@ fn save_preview_displays_loaded_and_pending_tails_and_bounds_text_sent_to_egui()
     use super::editing_actions::PREVIEW_PAGE_BYTES;
 
     let prefix = "a".repeat(PREVIEW_PAGE_BYTES * 100);
-    let mut view = view(&format!("{prefix}original"), "right");
+    let right_prefix = "b".repeat(PREVIEW_PAGE_BYTES * 25 - 1);
+    let mut view = view(&format!("{prefix}original"), &format!("{right_prefix}é"));
     view.set_working_text_for_test(0, &format!("{prefix}edited"));
-    view.request_save(vec![0]);
-    view.save_preview_page = 100;
+    view.set_working_text_for_test(1, &format!("{right_prefix}ê"));
+    view.request_save(vec![0, 1]);
+    assert_eq!(view.save_preview_pages, [100, 24]);
     let ctx = egui::Context::default();
     for _ in 0..2 {
         ctx.run_ui(Default::default(), |ui| view.save_preview(ui.ctx()))
@@ -376,6 +378,7 @@ fn save_preview_displays_loaded_and_pending_tails_and_bounds_text_sent_to_egui()
         labels.contains(&"original") && labels.contains(&"edited"),
         "{labels:?}"
     );
+    assert!(labels.contains(&"Bytes 102401–102408"), "{labels:?}");
     assert!(
         labels
             .iter()
@@ -383,5 +386,5 @@ fn save_preview_displays_loaded_and_pending_tails_and_bounds_text_sent_to_egui()
     );
     output.drop_without_applying_deltas();
     view.request_save(vec![1]);
-    assert_eq!(view.save_preview_page, 0);
+    assert_eq!(view.save_preview_pages, [0, 24]);
 }

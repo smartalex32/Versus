@@ -11,11 +11,30 @@ use crate::app::visuals::theme::Palette;
 // Fixed byte offsets allow direct access even for a file with no newlines.
 pub(super) const PREVIEW_PAGE_BYTES: usize = 1024;
 
-pub(super) fn preview_page(text: &str, page: usize) -> &str {
+pub(super) fn preview_page_range(text: &str, page: usize) -> Range<usize> {
     let offset = page.saturating_mul(PREVIEW_PAGE_BYTES);
-    let start = text.floor_char_boundary(offset);
-    let end = text.floor_char_boundary(offset.saturating_add(PREVIEW_PAGE_BYTES));
-    &text[start..end]
+    let start = text.ceil_char_boundary(offset);
+    let end = text.ceil_char_boundary(offset.saturating_add(PREVIEW_PAGE_BYTES));
+    start..end
+}
+
+fn first_change_page(loaded: &str, pending: &str) -> usize {
+    let shared = loaded.len().min(pending.len());
+    // Compare whole pages so a long equal prefix is checked in bulk once.
+    let different = loaded.as_bytes()[..shared]
+        .chunks(PREVIEW_PAGE_BYTES)
+        .zip(pending.as_bytes()[..shared].chunks(PREVIEW_PAGE_BYTES))
+        .enumerate()
+        .find(|(_, (left, right))| left != right);
+    let byte_offset = match different {
+        Some((page, (left, right))) => {
+            let within_page = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+            loaded.floor_char_boundary(page * PREVIEW_PAGE_BYTES + within_page)
+        }
+        None if loaded.len() != pending.len() => shared,
+        None => 0,
+    };
+    byte_offset / PREVIEW_PAGE_BYTES
 }
 
 impl InteractiveView {
@@ -323,7 +342,16 @@ impl InteractiveView {
         if self.is_saving() {
             return;
         }
-        self.save_preview_page = 0;
+        self.save_preview_pages = [0; 2];
+        if let Some(workspace) = &self.workspace {
+            for &side in &sides {
+                let source = side_of(side);
+                self.save_preview_pages[side] = first_change_page(
+                    workspace.document(source).baseline(),
+                    workspace.text(source),
+                );
+            }
+        }
         self.pending_save = Some(sides);
     }
     pub(super) fn save_preview(&mut self, ctx: &egui::Context) {
@@ -343,14 +371,20 @@ impl InteractiveView {
                 }
             }
             if let Some(workspace) = &self.workspace {
-                let copies: Vec<_> = sides.iter().copied()
-                    .filter(|side| self.side_has_file(*side))
-                    .map(|side| {
-                        let source = side_of(side);
-                        (side, workspace.document(source).baseline(), workspace.text(source))
-                    })
-                    .collect();
-                show_preview_pages(ui, &copies, &mut self.save_preview_page);
+                for &side in &sides {
+                    if !self.side_has_file(side) {
+                        continue;
+                    }
+                    let source = side_of(side);
+                    show_preview_page(
+                        ui,
+                        side,
+                        workspace.document(source).baseline(),
+                        workspace.text(source),
+                        &mut self.save_preview_pages[side],
+                        300.0 / sides.len() as f32,
+                    );
+                }
             }
             ui.horizontal(|ui| {
                 cancel = ui.button("Cancel").clicked();
@@ -393,13 +427,21 @@ impl InteractiveView {
     }
 }
 
-fn show_preview_pages(ui: &mut egui::Ui, copies: &[(usize, &str, &str)], current_page: &mut usize) {
-    let bytes = copies
-        .iter()
-        .map(|(_, loaded, pending)| loaded.len().max(pending.len()))
-        .max()
-        .unwrap_or(0);
-    let pages = bytes.div_ceil(PREVIEW_PAGE_BYTES).max(1);
+fn show_preview_page(
+    ui: &mut egui::Ui,
+    side: usize,
+    loaded: &str,
+    pending: &str,
+    current_page: &mut usize,
+    max_height: f32,
+) {
+    ui.label(if side == 0 {
+        "Left working copy"
+    } else {
+        "Right working copy"
+    });
+    let last_character = |text: &str| text.floor_char_boundary(text.len().saturating_sub(1));
+    let pages = last_character(loaded).max(last_character(pending)) / PREVIEW_PAGE_BYTES + 1;
     let mut page = (*current_page + 1).min(pages);
     if pages > 1 {
         ui.horizontal(|ui| {
@@ -421,30 +463,28 @@ fn show_preview_pages(ui: &mut egui::Ui, copies: &[(usize, &str, &str)], current
             }
         });
     }
-    let mut scroll = egui::ScrollArea::vertical().max_height(300.0);
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(("save-preview", side))
+        .max_height(max_height);
     if *current_page != page - 1 {
         scroll = scroll.vertical_scroll_offset(0.0);
     }
     *current_page = page - 1;
     scroll.show(ui, |ui| {
-        for &(side, loaded, pending) in copies {
-            ui.label(if side == 0 {
-                "Left working copy"
-            } else {
-                "Right working copy"
-            });
-            ui.columns(2, |columns| {
-                for (column, (title, text)) in columns
-                    .iter_mut()
-                    .zip([("Loaded file", loaded), ("Pending content", pending)])
-                {
-                    column.label(title);
-                    column.add(
-                        egui::Label::new(RichText::new(preview_page(text, page - 1)).monospace())
-                            .wrap(),
-                    );
+        ui.columns(2, |columns| {
+            for (column, (title, text)) in columns
+                .iter_mut()
+                .zip([("Loaded file", loaded), ("Pending content", pending)])
+            {
+                column.label(title);
+                let range = preview_page_range(text, *current_page);
+                if range.is_empty() {
+                    column.label(format!("End of content ({} bytes)", text.len()));
+                } else {
+                    column.label(format!("Bytes {}–{}", range.start + 1, range.end));
+                    column.add(egui::Label::new(RichText::new(&text[range]).monospace()).wrap());
                 }
-            });
-        }
+            }
+        });
     });
 }
