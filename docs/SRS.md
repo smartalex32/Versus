@@ -158,7 +158,9 @@ distinct state changes.
   Rows shall show file, line and bounded highlighted previews, with hit exclusion.
 - **FND-04:** Search refresh shall repopulate exclusions and reread clean files;
   unsaved copies shall take precedence. Reopening shall search again. Binary,
-  unsupported text and files over the text limit shall be skipped.
+  unsupported text and files over the text limit shall be skipped. Folder Find
+  shall report unreadable descendants and continue. A completed scan permits
+  replacement of included hits from readable files. An unreadable root fails the search.
 - **FND-05:** Replace Next/All shall immediately apply included original hits as an
   undoable in-memory transaction, honoring regex captures and literal replacement
   semantics. Remaining hits shall be remapped through exact byte edits without

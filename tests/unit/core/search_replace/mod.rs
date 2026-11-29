@@ -105,6 +105,75 @@ fn stale_multifile_preview_does_not_partially_mutate_working_copies() {
     assert_eq!(working[&second].text, "changed after preview");
     let _ = fs::remove_dir_all(root);
 }
+#[cfg(unix)]
+#[test]
+fn unreadable_subdirectory_is_reported_but_an_unreadable_root_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("unreadable-directory");
+    let denied = root.join("denied");
+    fs::create_dir(&denied).unwrap();
+    fs::write(denied.join("hidden"), "needle").unwrap();
+    let readable = root.join("readable");
+    fs::write(&readable, "needle").unwrap();
+    let permissions = fs::metadata(&denied).unwrap().permissions();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0)).unwrap();
+    if fs::read_dir(&denied).is_ok() {
+        // Privileged test processes can bypass mode 000.
+        fs::set_permissions(&denied, permissions).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        return;
+    }
+    let find = |dir: &Path| {
+        search_roots(
+            &[Some(dir.to_owned()), None],
+            SearchScope::Left,
+            &SearchQuery::plain("needle"),
+            None,
+            &BTreeMap::new(),
+        )
+    };
+    let results = find(&root);
+    let root_error = find(&denied);
+    fs::set_permissions(&denied, permissions).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    let results = results.unwrap();
+    assert!(!results.cancelled);
+    assert_eq!(results.files.len(), 1);
+    assert_eq!(results.files[0].path, readable);
+    assert_eq!(results.files[0].hits.len(), 1);
+    assert_eq!(results.unreadable.len(), 1);
+    assert_eq!(results.unreadable[0].path.as_ref(), Some(&denied));
+    assert_eq!(root_error.unwrap_err().path, Some(denied));
+}
+
+#[test]
+fn deleted_listed_file_reports_a_skip_and_continues() {
+    let root = temp("deleted-entry");
+    let path = root.join("removed");
+    fs::write(&path, "needle").unwrap();
+    let entry = fs::read_dir(&root).unwrap().next().unwrap().unwrap();
+    fs::remove_file(&path).unwrap();
+    let mut events = Vec::new();
+    assert!(search_entry(
+        Ok(entry),
+        &mut Vec::new(),
+        0,
+        &Regex::new("^$").unwrap(),
+        &mut 1,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut |event| {
+            events.push(event);
+            true
+        },
+    ));
+    assert!(
+        matches!(events.as_slice(), [SearchEvent::Unreadable(error)] if error.path.as_ref() == Some(&path))
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn streaming_emits_matching_files_before_a_later_root_fails() {
     let root = temp("streaming-early-result");

@@ -3,8 +3,8 @@
 //! find operation.
 
 use super::{
-    CompareError, CompareErrorKind, WorkingFile, load_working_file, resolve_working_file_identity,
-    working_file_key,
+    CompareError, CompareErrorKind, FileFingerprint, WorkingFile, load_working_file,
+    resolve_working_file_identity, working_file_key,
 };
 use regex::Regex;
 use std::{
@@ -82,6 +82,7 @@ pub struct SearchFileResults {
 pub struct SearchResults {
     pub files: Vec<SearchFileResults>,
     pub skipped_binary: Vec<PathBuf>,
+    pub unreadable: Vec<CompareError>,
     pub cancelled: bool,
 }
 
@@ -102,6 +103,8 @@ pub enum SearchEvent {
     /// A binary, invalid-text, or oversized file that search intentionally did
     /// not inspect.
     Skipped(PathBuf),
+    /// A descendant could not be listed or read.
+    Unreadable(CompareError),
     Complete {
         cancelled: bool,
     },
@@ -136,6 +139,7 @@ pub fn search_roots(
                     .hits
                     .extend(hits),
                 SearchEvent::Skipped(path) => output.skipped_binary.push(path),
+                SearchEvent::Unreadable(error) => output.unreadable.push(error),
                 SearchEvent::Complete { cancelled } => output.cancelled = cancelled,
             }
             true
@@ -256,37 +260,77 @@ where
             emit(SearchEvent::Complete { cancelled: true });
             return Ok(false);
         }
-        for item in fs::read_dir(&directory).map_err(|error| CompareError::io(&directory, error))? {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                let error = CompareError::io(&directory, error);
+                if directory == root {
+                    return Err(error);
+                }
+                if !emit(SearchEvent::Unreadable(error)) {
+                    return Ok(false);
+                }
+                continue;
+            }
+        };
+        for item in entries {
             if cancelled(cancellation) {
                 emit(SearchEvent::Complete { cancelled: true });
                 return Ok(false);
             }
-            let item = item.map_err(|error| CompareError::io(&directory, error))?;
-            let path = item.path();
-            let metadata =
-                fs::symlink_metadata(&path).map_err(|error| CompareError::io(&path, error))?;
-            if metadata.file_type().is_symlink() {
-                continue;
-            }
-            if metadata.is_dir() {
-                todo.push(path);
-            } else if metadata.is_file() {
-                if !search_file(
-                    &path,
-                    side,
-                    matcher,
-                    next_id,
-                    cancellation,
-                    working_by_key,
-                    working_by_path,
-                    emit,
-                )? {
-                    return Ok(false);
-                }
+            if !search_entry(
+                item.map_err(|error| CompareError::io(&directory, error)),
+                &mut todo,
+                side,
+                matcher,
+                next_id,
+                cancellation,
+                working_by_key,
+                working_by_path,
+                emit,
+            ) {
+                return Ok(false);
             }
         }
     }
     Ok(true)
+}
+
+fn search_entry<F>(
+    entry: Result<fs::DirEntry, CompareError>,
+    todo: &mut Vec<PathBuf>,
+    side: usize,
+    matcher: &Regex,
+    next_id: &mut u64,
+    cancellation: Option<&AtomicBool>,
+    working_by_key: &BTreeMap<PathBuf, &WorkingFile>,
+    working_by_path: &BTreeMap<PathBuf, &WorkingFile>,
+    emit: &mut F,
+) -> bool
+where
+    F: FnMut(SearchEvent) -> bool,
+{
+    let result = entry.and_then(|entry| {
+        let path = entry.path();
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|error| CompareError::io(&path, error))?;
+        if metadata.is_dir() {
+            todo.push(path);
+        } else if metadata.is_file() {
+            return search_file(
+                &path,
+                side,
+                matcher,
+                next_id,
+                cancellation,
+                working_by_key,
+                working_by_path,
+                emit,
+            );
+        }
+        Ok(true)
+    });
+    result.unwrap_or_else(|error| emit(SearchEvent::Unreadable(error)))
 }
 
 fn search_file<F>(
@@ -315,6 +359,11 @@ where
     }) {
         Some(working) => (*working).clone(),
         None => match load_working_file(Some(path)) {
+            // The editor can open a missing path as an empty working copy.
+            // Find must never match that synthetic empty text.
+            Ok(working) if working.fingerprint == FileFingerprint::Missing => {
+                return Err(CompareError::io(path, std::io::ErrorKind::NotFound.into()));
+            }
             Ok(working) => working,
             Err(error)
                 if error.kind == CompareErrorKind::InvalidText

@@ -216,6 +216,12 @@ fn streamed_results_are_visible_before_completion_and_exclusions_survive_view_sw
         &left.path,
     ));
     sender.send(Ok(SearchEvent::File(left))).unwrap();
+    sender
+        .send(Ok(SearchEvent::Unreadable(versus::CompareError::io(
+            "denied",
+            std::io::ErrorKind::PermissionDenied.into(),
+        ))))
+        .unwrap();
     browser.poll(&ctx);
     assert!(browser.search_state.job.is_some());
     assert_eq!(browser.search_match_counts(), [1, 0]);
@@ -279,7 +285,18 @@ fn streamed_results_are_visible_before_completion_and_exclusions_survive_view_sw
         2
     );
     let output = dialog_frame(&mut browser, &mut view, &ctx, vec![]);
-    for label in ["LEFT (1)", "RIGHT (1)", "side-1.txt"] {
+    assert!(browser.search_state.replacement_allowed());
+    let plan = browser.replacement_plan(&view, false).unwrap();
+    assert_eq!(
+        plan.bases.keys().cloned().collect::<BTreeSet<_>>(),
+        BTreeSet::from([PathBuf::from("side-0.txt"), PathBuf::from("side-1.txt")])
+    );
+    for label in [
+        "LEFT (1)",
+        "RIGHT (1)",
+        "side-1.txt",
+        "Skipped unreadable items (1)",
+    ] {
         assert!(output.shapes.iter().any(|shape| matches!(&shape.shape,
                 egui::Shape::Text(text) if text.galley.text() == label)));
     }
