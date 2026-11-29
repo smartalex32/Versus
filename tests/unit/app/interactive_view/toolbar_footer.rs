@@ -326,3 +326,62 @@ fn merge_toolbar_toggles_diff_controls_and_legends_without_resetting_edits() {
         }
     }
 }
+
+#[test]
+fn preview_pages_cover_unicode_and_long_lines_without_overlap_or_truncation() {
+    use super::editing_actions::{PREVIEW_PAGE_BYTES, preview_page};
+
+    let text = format!(
+        "{}🦀{}",
+        "x".repeat(PREVIEW_PAGE_BYTES - 1),
+        "é".repeat(3000)
+    );
+    let pages: Vec<_> = (0..text.len().div_ceil(PREVIEW_PAGE_BYTES))
+        .map(|index| preview_page(&text, index))
+        .collect();
+    assert!(
+        pages
+            .iter()
+            .all(|page| page.len() <= PREVIEW_PAGE_BYTES + 3)
+    );
+    assert_eq!(pages.concat(), text);
+    assert_eq!(preview_page("short", 1), "");
+    assert_eq!(preview_page("", 0), "");
+}
+
+#[test]
+fn save_preview_displays_loaded_and_pending_tails_and_bounds_text_sent_to_egui() {
+    use super::editing_actions::PREVIEW_PAGE_BYTES;
+
+    let prefix = "a".repeat(PREVIEW_PAGE_BYTES * 100);
+    let mut view = view(&format!("{prefix}original"), "right");
+    view.set_working_text_for_test(0, &format!("{prefix}edited"));
+    view.request_save(vec![0]);
+    view.save_preview_page = 100;
+    let ctx = egui::Context::default();
+    for _ in 0..2 {
+        ctx.run_ui(Default::default(), |ui| view.save_preview(ui.ctx()))
+            .drop_without_applying_deltas();
+    }
+    let output = ctx.run_ui(Default::default(), |ui| view.save_preview(ui.ctx()));
+    let labels: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Text(text) => Some(text.galley.text()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        labels.contains(&"original") && labels.contains(&"edited"),
+        "{labels:?}"
+    );
+    assert!(
+        labels
+            .iter()
+            .all(|text| text.len() <= PREVIEW_PAGE_BYTES + 3)
+    );
+    output.drop_without_applying_deltas();
+    view.request_save(vec![1]);
+    assert_eq!(view.save_preview_page, 0);
+}

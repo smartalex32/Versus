@@ -118,6 +118,7 @@ pub(super) struct InteractiveView {
     from_folders: bool,
     editor_context: Option<egui::Context>,
     pending_save: Option<Vec<usize>>,
+    save_preview_page: usize,
     save_all_requested: bool,
     error: Option<String>,
     status: String,

@@ -8,6 +8,16 @@ use crate::app::visuals::icons::{ToolbarIcon, captioned_icon_button};
 use crate::app::visuals::status::StatusIcon;
 use crate::app::visuals::theme::Palette;
 
+// Fixed byte offsets allow direct access even for a file with no newlines.
+pub(super) const PREVIEW_PAGE_BYTES: usize = 1024;
+
+pub(super) fn preview_page(text: &str, page: usize) -> &str {
+    let offset = page.saturating_mul(PREVIEW_PAGE_BYTES);
+    let start = text.floor_char_boundary(offset);
+    let end = text.floor_char_boundary(offset.saturating_add(PREVIEW_PAGE_BYTES));
+    &text[start..end]
+}
+
 impl InteractiveView {
     pub(super) fn footer(&mut self, ui: &mut egui::Ui) -> Rect {
         let icons = self.footer_legend_icons();
@@ -313,6 +323,7 @@ impl InteractiveView {
         if self.is_saving() {
             return;
         }
+        self.save_preview_page = 0;
         self.pending_save = Some(sides);
     }
     pub(super) fn save_preview(&mut self, ctx: &egui::Context) {
@@ -331,15 +342,20 @@ impl InteractiveView {
                     ui.label(path.display().to_string());
                 }
             }
-            if let Some(workspace)=&self.workspace{
-                egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|{for side in &sides{
-                    ui.label(if *side==0{"Left working copy"}else{"Right working copy"});
-                    if let Some(file) = self.active_file(*side) {
-                        ui.columns(2,|cols|{cols[0].label("Loaded file");cols[0].label(RichText::new(file.baseline_text().unwrap_or_default()).monospace());cols[1].label("Pending content");cols[1].label(RichText::new(workspace.text(side_of(*side))).monospace());});
-                    }
-                }});
+            if let Some(workspace) = &self.workspace {
+                let copies: Vec<_> = sides.iter().copied()
+                    .filter(|side| self.side_has_file(*side))
+                    .map(|side| {
+                        let source = side_of(side);
+                        (side, workspace.document(source).baseline(), workspace.text(source))
+                    })
+                    .collect();
+                show_preview_pages(ui, &copies, &mut self.save_preview_page);
             }
-            ui.horizontal(|ui| { cancel = ui.button("Cancel").clicked(); confirm = ui.button("Save").clicked(); });
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                confirm = ui.button("Save").clicked();
+            });
         });
         if cancel {
             self.pending_save = None;
@@ -375,4 +391,60 @@ impl InteractiveView {
             self.request_save(vec![self.selected_side])
         }
     }
+}
+
+fn show_preview_pages(ui: &mut egui::Ui, copies: &[(usize, &str, &str)], current_page: &mut usize) {
+    let bytes = copies
+        .iter()
+        .map(|(_, loaded, pending)| loaded.len().max(pending.len()))
+        .max()
+        .unwrap_or(0);
+    let pages = bytes.div_ceil(PREVIEW_PAGE_BYTES).max(1);
+    let mut page = (*current_page + 1).min(pages);
+    if pages > 1 {
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(page > 1, egui::Button::new("Previous"))
+                .clicked()
+            {
+                page -= 1;
+            }
+            let label = ui.label("Page");
+            ui.add(egui::DragValue::new(&mut page).range(1..=pages))
+                .labelled_by(label.id);
+            ui.label(format!("of {pages}"));
+            if ui
+                .add_enabled(page < pages, egui::Button::new("Next"))
+                .clicked()
+            {
+                page += 1;
+            }
+        });
+    }
+    let mut scroll = egui::ScrollArea::vertical().max_height(300.0);
+    if *current_page != page - 1 {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    *current_page = page - 1;
+    scroll.show(ui, |ui| {
+        for &(side, loaded, pending) in copies {
+            ui.label(if side == 0 {
+                "Left working copy"
+            } else {
+                "Right working copy"
+            });
+            ui.columns(2, |columns| {
+                for (column, (title, text)) in columns
+                    .iter_mut()
+                    .zip([("Loaded file", loaded), ("Pending content", pending)])
+                {
+                    column.label(title);
+                    column.add(
+                        egui::Label::new(RichText::new(preview_page(text, page - 1)).monospace())
+                            .wrap(),
+                    );
+                }
+            });
+        }
+    });
 }
