@@ -84,6 +84,37 @@ fn three_way_merge_combines_disjoint_changes_and_writes_no_markers() {
 }
 
 #[test]
+fn three_way_merge_accepts_mixed_utf16_and_utf8_inputs() {
+    let root = sandbox("utf16");
+    let base = root.join("base");
+    let ours = root.join("ours");
+    let theirs = root.join("theirs");
+    let out = root.join("out");
+    fs::write(&base, "\u{feff}old\r\n").unwrap();
+    let le: Vec<_> = "\u{feff}雪\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let be: Vec<_> = "\u{feff}old\n"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    fs::write(&ours, le).unwrap();
+    fs::write(&theirs, be).unwrap();
+    let result = run(&[
+        "--merge",
+        base.to_str().unwrap(),
+        ours.to_str().unwrap(),
+        theirs.to_str().unwrap(),
+        "--output",
+        out.to_str().unwrap(),
+    ]);
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fs::read(&out).unwrap(), "雪\n".as_bytes());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn three_way_merge_keeps_identical_edits_and_reports_conflicts() {
     let root = sandbox("conflicts");
     let base = root.join("base.txt");

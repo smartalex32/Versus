@@ -2,6 +2,8 @@
 //! compare files: callers load only the file a user opened and save only after
 //! an explicit request.
 
+pub use super::encoding::TextEncoding;
+use super::encoding::decode_text;
 pub use super::lazy_directory::{
     LazyDirectoryEntry, LazyDirectoryItem, LazyDirectorySide, directory_entries_at,
     directory_entries_for_root,
@@ -65,13 +67,6 @@ fn key_component(value: &OsStr) -> OsString {
 #[cfg(not(windows))]
 fn key_component(value: &OsStr) -> OsString {
     value.to_os_string()
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TextEncoding {
-    Utf8 { bom: bool },
-    Utf16Le,
-    Utf16Be,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -292,42 +287,6 @@ fn read_current(path: &Path) -> Result<FileFingerprint, CompareError> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(FileFingerprint::Missing),
         Err(error) => Err(CompareError::io(path, error)),
     }
-}
-
-fn decode_text(path: &Path, bytes: &[u8]) -> Result<(String, TextEncoding), CompareError> {
-    if let Some(body) = bytes.strip_prefix(&[0xff, 0xfe]) {
-        return decode_utf16(path, body, true).map(|text| (text, TextEncoding::Utf16Le));
-    }
-    if let Some(body) = bytes.strip_prefix(&[0xfe, 0xff]) {
-        return decode_utf16(path, body, false).map(|text| (text, TextEncoding::Utf16Be));
-    }
-    let (body, bom) = match bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
-        Some(body) => (body, true),
-        None => (bytes, false),
-    };
-    if body.contains(&0) {
-        return Err(CompareError::invalid_text(path));
-    }
-    String::from_utf8(body.to_vec())
-        .map(|text| (text, TextEncoding::Utf8 { bom }))
-        .map_err(|_| CompareError::invalid_text(path))
-}
-
-fn decode_utf16(path: &Path, bytes: &[u8], little: bool) -> Result<String, CompareError> {
-    if bytes.len() % 2 != 0 {
-        return Err(CompareError::invalid_text(path));
-    }
-    let words: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| {
-            if little {
-                u16::from_le_bytes([pair[0], pair[1]])
-            } else {
-                u16::from_be_bytes([pair[0], pair[1]])
-            }
-        })
-        .collect();
-    String::from_utf16(&words).map_err(|_| CompareError::invalid_text(path))
 }
 
 fn encode_text(text: &str, encoding: TextEncoding) -> Result<Vec<u8>, CompareError> {

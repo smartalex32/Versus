@@ -19,10 +19,10 @@ pub struct DirectoryCompareOptions {
     pub exact_names: bool,
     pub buffer_size: usize,
     pub cancellation: Option<Arc<AtomicBool>>,
-    /// Ignore inline Unicode whitespace in valid UTF-8 files at most 32 MiB.
-    /// Binary, invalid UTF-8, and larger files are compared byte-for-byte.
+    /// Ignore inline Unicode whitespace in supported text files at most 32 MiB.
+    /// Binary, undecodable text, and larger files are compared byte-for-byte.
     pub ignore_whitespace: bool,
-    /// Normalize CR, LF, and CRLF (including a final line ending) in valid UTF-8
+    /// Normalize CR, LF, and CRLF (including a final line ending) in supported text
     /// files at most 32 MiB. Other files remain byte-compared.
     pub ignore_line_endings: bool,
     pub progress: Option<Arc<ComparisonProgress>>,

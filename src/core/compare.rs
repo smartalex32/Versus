@@ -1,3 +1,4 @@
+use super::encoding::decode_text;
 use super::{CompareError, CompareErrorKind};
 use similar::{ChangeTag, TextDiff as SimilarTextDiff};
 use std::{
@@ -90,36 +91,31 @@ pub fn compare_files(
         });
     }
     let equal = buffered_files_equal(left, right, options.buffer_size)?;
+    let too_large = FileDiff {
+        kind: FileDiffKind::TooLarge,
+        equal,
+        text: None,
+    };
     if left_metadata.len() > options.text_size_limit
         || right_metadata.len() > options.text_size_limit
     {
+        return Ok(too_large);
+    }
+    let Some(left_bytes) = read_bounded_bytes(left, options.text_size_limit)? else {
+        return Ok(too_large);
+    };
+    let Some(right_bytes) = read_bounded_bytes(right, options.text_size_limit)? else {
+        return Ok(too_large);
+    };
+    let (Ok((left_text, _)), Ok((right_text, _))) = (
+        decode_text(left, &left_bytes),
+        decode_text(right, &right_bytes),
+    ) else {
         return Ok(FileDiff {
-            kind: FileDiffKind::TooLarge,
+            kind: FileDiffKind::Binary,
             equal,
             text: None,
         });
-    }
-    let left_bytes = fs::read(left).map_err(|e| CompareError::io(left, e))?;
-    let right_bytes = fs::read(right).map_err(|e| CompareError::io(right, e))?;
-    let left_text = match decode_text(left, &left_bytes) {
-        Ok(text) => text,
-        Err(_) => {
-            return Ok(FileDiff {
-                kind: FileDiffKind::Binary,
-                equal,
-                text: None,
-            });
-        }
-    };
-    let right_text = match decode_text(right, &right_bytes) {
-        Ok(text) => text,
-        Err(_) => {
-            return Ok(FileDiff {
-                kind: FileDiffKind::Binary,
-                equal,
-                text: None,
-            });
-        }
     };
     let text = compare_texts(&left_text, &right_text, options);
     Ok(FileDiff {
@@ -208,8 +204,8 @@ fn read_chunk(reader: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<usiz
     Ok(filled)
 }
 
-/// Compares files as bounded UTF-8 text when an ignore option is active. Files
-/// that are binary, invalid UTF-8, or larger than [`DEFAULT_TEXT_SIZE_LIMIT`]
+/// Compares files as bounded text when an ignore option is active. Files
+/// that are binary, undecodable, or larger than [`DEFAULT_TEXT_SIZE_LIMIT`]
 /// retain the regular byte-comparison behavior.
 ///
 /// `Ok(None)` means cancellation was requested. Reads are performed in bounded
@@ -274,7 +270,7 @@ pub(crate) fn files_equal_with_ignores_cancellable(
 }
 
 /// The outer `Option` reports cancellation and the inner one reports binary or
-/// invalid UTF-8 data, which must fall back to a byte comparison.
+/// undecodable data, which must fall back to a byte comparison.
 fn read_bounded_text_cancellable(
     path: &Path,
     length: u64,
@@ -297,13 +293,13 @@ fn read_bounded_text_cancellable(
         if read == 0 {
             break;
         }
-        bytes.extend_from_slice(&buffer[..read]);
-        if bytes.len() as u64 > DEFAULT_TEXT_SIZE_LIMIT {
+        if bytes.len().saturating_add(read) as u64 > DEFAULT_TEXT_SIZE_LIMIT {
             return Ok(Some(None));
         }
+        bytes.extend_from_slice(&buffer[..read]);
     }
     match decode_text(path, &bytes) {
-        Ok(text) => Ok(Some(Some(text))),
+        Ok((text, _)) => Ok(Some(Some(text))),
         Err(_) => Ok(Some(None)),
     }
 }
@@ -314,23 +310,27 @@ fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
 
 pub(crate) fn read_text(path: &Path, limit: u64) -> Result<String, CompareError> {
     let metadata = fs::metadata(path).map_err(|e| CompareError::io(path, e))?;
+    let too_large = || CompareError {
+        path: Some(path.to_owned()),
+        kind: CompareErrorKind::TooLarge,
+        message: format!("file exceeds the text limit of {limit} bytes"),
+    };
     if metadata.len() > limit {
-        return Err(CompareError {
-            path: Some(path.to_path_buf()),
-            kind: CompareErrorKind::TooLarge,
-            message: format!("file exceeds the text limit of {limit} bytes"),
-        });
+        return Err(too_large());
     }
-    let bytes = fs::read(path).map_err(|e| CompareError::io(path, e))?;
-    decode_text(path, &bytes)
+    let bytes = read_bounded_bytes(path, limit)?.ok_or_else(too_large)?;
+    decode_text(path, &bytes).map(|(text, _)| text)
 }
-pub(crate) fn decode_text(path: &Path, bytes: &[u8]) -> Result<String, CompareError> {
-    if bytes.contains(&0) {
-        return Err(CompareError::invalid_text(path));
-    }
-    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
-    String::from_utf8(bytes.to_vec()).map_err(|_| CompareError::invalid_text(path))
+
+// Metadata can become stale while the file is open.
+fn read_bounded_bytes(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, CompareError> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(limit.saturating_add(1)).read_to_end(&mut bytes))
+        .map_err(|error| CompareError::io(path, error))?;
+    Ok(((bytes.len() as u64) <= limit).then_some(bytes))
 }
+
 pub(crate) fn display_lines(text: &str) -> Vec<String> {
     split_preserving_line_endings(text)
         .into_iter()

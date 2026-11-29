@@ -25,7 +25,7 @@ struct Edit {
     replacement: Vec<String>,
 }
 
-/// Reads bounded UTF-8 inputs and performs a conventional CLI-style three-way
+/// Reads bounded text inputs and performs a conventional CLI-style three-way
 /// merge. Conflict markers use `OURS` and `THEIRS`.
 pub fn merge_three_way(
     base: impl AsRef<Path>,

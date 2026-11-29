@@ -101,9 +101,10 @@ distinct state changes.
   whitespace, and Ignore line endings. Ignore rules shall be independent. Inline
   Unicode whitespace shall be ignored without discarding line boundaries; strict
   ending comparison shall distinguish LF, CRLF, CR and absent final terminators.
-- **DIF-06:** Folder ignore rules shall normalize only bounded valid UTF-8 text;
-  binary, invalid UTF-8 and oversized inputs shall use byte comparison. File Diff
-  shall explain binary, unsupported encoding, oversized, unavailable or timed-out
+- **DIF-06:** File Diff and Folder ignore rules shall decode the encodings in SAV-02.
+  Folder Diff shall compare bytes when both ignore rules are off or either file
+  is binary, malformed, unsupported or oversized. File Diff shall explain
+  binary, malformed, unsupported encoding, oversized, unavailable or timed-out
   text comparisons. A missing file side shall be represented as empty.
 - **DIF-07:** Previous/Next shall navigate changed rows/files, stop at the ends,
   report the current position, and reveal collapsed folder ancestors. Filtering
@@ -180,9 +181,10 @@ distinct state changes.
 - **SAV-01:** Save Left/Right and Save Both shall be explicit actions. Active-file
   saves shall provide pending-content preview. Save Both shall include retained
   dirty files changed by replacement even after the search modal is closed.
-- **SAV-02:** Interactive loads/saves shall support UTF-8 with/without BOM and
-  BOM-marked UTF-16 little/big endian within the 32 MiB text limit. Saving shall
-  retain the source encoding and edited line endings, including mixed endings.
+- **SAV-02:** Diff, Merge and Find shall support UTF-8 with/without BOM and
+  BOM-marked UTF-16 little/big endian. The 32 MiB input limit counts on-disk
+  bytes, including the BOM. Interactive saves shall retain the source encoding
+  and edited line endings, including mixed endings.
 - **SAV-03:** Save shall compare the original byte fingerprint before replacing a
   destination and reject external changes. Native write destinations shall remain
   distinct from canonical history keys. Failed/cancelled saves shall retain edits.
@@ -205,7 +207,8 @@ distinct state changes.
 - **CLI-03:** `versus --merge BASE OURS THEIRS --output OUT [--overwrite]` shall run
   without a GUI, combine disjoint edits and identical concurrent edits, and emit
   `OURS`/`THEIRS` conflict markers for incompatible overlapping changes. Inputs
-  shall be bounded UTF-8 text; BOM and line endings shall be normalized for merge.
+  shall use the encodings and byte limit in SAV-02. BOM and line endings shall
+  be normalized for merge.
   The output shall be refused if it exists unless overwrite is explicit. Exit
   codes shall be 0 for clean output, 1 for written conflicts, and 2 for errors.
 

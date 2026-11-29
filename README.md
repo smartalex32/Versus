@@ -243,8 +243,9 @@ apply to both comparison views:
 Selected option icons have a blue outline. Changing an ignore option recomputes
 the comparison in the background; filtering does not reread the sources. Options
 remain selected when starting a new comparison or changing modes. Folder ignore
-options apply to valid UTF-8 text up to 32 MiB; binary, invalid UTF-8, and larger
-files retain byte-for-byte comparison.
+options apply to UTF-8 (with or without a BOM) and BOM-marked UTF-16 LE/BE
+files up to 32 MiB, including the BOM. Folder Diff compares binary, malformed,
+unsupported and larger files byte for byte.
 
 Drag one file or folder from your file explorer into the large view on the left
 or right, below the path bars, to replace that side. Empty panes have persistent
@@ -281,7 +282,7 @@ with its selection, expansion, and scroll position preserved. Enter or Space on 
 focused file also opens it.
 
 Diff file contents load in the background. Missing files show an empty side;
-binary or non-UTF-8 files, files above the 32 MiB text limit, and comparisons
+binary files, malformed or unsupported text, files above the 32 MiB limit, and comparisons
 exceeding the two-second diff processing limit show an explanation. Type mismatches
 do not open folders or symlink targets. Read errors are shown in the file view;
 Back remains available for files opened from a folder comparison. Line endings are

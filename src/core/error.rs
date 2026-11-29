@@ -26,11 +26,11 @@ impl CompareError {
         }
     }
 
-    pub(crate) fn invalid_text(path: impl Into<PathBuf>) -> Self {
+    pub(crate) fn invalid_text(path: impl Into<PathBuf>, message: &str) -> Self {
         Self {
             path: Some(path.into()),
             kind: CompareErrorKind::InvalidText,
-            message: "file is not valid UTF-8 text".into(),
+            message: message.into(),
         }
     }
 }

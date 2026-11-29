@@ -39,13 +39,10 @@ pub(super) fn read_optional_text(
         ReadBytes::TooLarge => return Ok(OptionalText::Unavailable(too_large_message(path))),
         ReadBytes::Bytes(bytes) => bytes,
     };
-    match super::super::decode_text(path, &bytes) {
-        Ok(text) => Ok(OptionalText::Text(text)),
-        Err(error) if error.kind == CompareErrorKind::InvalidText => Ok(OptionalText::Unavailable(
-            format!("{} is binary or is not valid UTF-8 text.", path.display()),
-        )),
-        Err(error) => Err(error),
-    }
+    Ok(match crate::core::encoding::decode_text(path, &bytes) {
+        Ok((text, _)) => OptionalText::Text(text),
+        Err(error) => OptionalText::Unavailable(error.to_string()),
+    })
 }
 
 enum ReadBytes {

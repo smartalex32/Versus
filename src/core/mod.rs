@@ -1,6 +1,7 @@
 mod chunk_detection;
 mod compare;
 mod directory;
+mod encoding;
 mod error;
 mod file_view;
 pub mod interactive;

@@ -33,7 +33,11 @@ fn paths(left: PathBuf, right: PathBuf) -> [Option<PathBuf>; 2] {
     [Some(left), Some(right)]
 }
 
-fn compare(left: &str, right: &str, options: FileViewOptions) -> Vec<versus::FileComparisonRow> {
+fn compare(
+    left: impl AsRef<[u8]>,
+    right: impl AsRef<[u8]>,
+    options: FileViewOptions,
+) -> Vec<versus::FileComparisonRow> {
     let root = sandbox("compare");
     let left_path = root.join("left.txt");
     let right_path = root.join("right.txt");
@@ -330,4 +334,60 @@ fn aligns_the_exact_original_before_a_near_duplicate_insertion() {
         assert_eq!(rows[2].right.as_ref().map(|line| line.0), Some(2));
         assert_eq!(rows[3].state, DirectoryEntryState::Same, "{right_line}");
     }
+}
+
+#[test]
+fn utf16_pairs_align_unicode_and_retain_line_endings() {
+    let left: Vec<_> = "\u{feff}😀\r\nkeep"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let right: Vec<_> = "\u{feff}😀\nkeep"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    let rows = compare(
+        left,
+        right,
+        FileViewOptions {
+            ignore_line_endings: false,
+            ..Default::default()
+        },
+    );
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].left, Some((1, "😀".into())));
+    assert_eq!(rows[0].left, rows[0].right);
+    assert_eq!(rows[0].left_ending, Some(DisplayLineEnding::CrLf));
+    assert_eq!(rows[0].right_ending, Some(DisplayLineEnding::Lf));
+    assert_eq!(rows[0].state, DirectoryEntryState::Different);
+    assert_eq!(rows[1].state, DirectoryEntryState::Same);
+}
+
+#[test]
+fn file_view_explains_encoding_failures() {
+    let root = sandbox("bad-encoding");
+    let path = root.join("input");
+    for (input, reason) in [
+        (&[0xff, 0xfe, 0x61][..], "incomplete final code unit"),
+        (&[0xfe, 0xff, 0xd8, 0], "unpaired surrogate"),
+        (&[0, 0, 0xfe, 0xff], "UTF-32"),
+        (&[0xff, 0xfe, 0, 0], "UTF-32"),
+        (&[0xc0], "invalid UTF-8"),
+        (&[b'a', 0], "binary"),
+    ] {
+        fs::write(&path, input).unwrap();
+        let view = load_file_comparison_with_options(
+            &[Some(path.clone()), None],
+            &AtomicBool::new(false),
+            &Default::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let message = view.message.unwrap();
+        assert!(
+            message.contains(reason) && message.contains(path.to_str().unwrap()),
+            "{message}"
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
 }
