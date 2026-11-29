@@ -3,7 +3,7 @@
 //! an explicit request.
 
 pub use super::encoding::TextEncoding;
-use super::encoding::decode_text;
+use super::encoding::{decode_text, encode_text};
 pub use super::lazy_directory::{
     LazyDirectoryEntry, LazyDirectoryItem, LazyDirectorySide, directory_entries_at,
     directory_entries_for_root,
@@ -100,9 +100,7 @@ impl WorkingFile {
     pub fn is_dirty(&self) -> bool {
         match &self.fingerprint {
             FileFingerprint::Missing => !self.text.is_empty(),
-            FileFingerprint::Bytes(original) => {
-                encode_text(&self.text, self.encoding).map_or(true, |bytes| &bytes != original)
-            }
+            FileFingerprint::Bytes(original) => encode_text(&self.text, self.encoding) != *original,
         }
     }
 
@@ -260,7 +258,7 @@ fn save_working_file_with_rename(
             message: "file changed outside Versus; reload or save to a new destination".into(),
         });
     }
-    let bytes = encode_text(&file.text, file.encoding)?;
+    let bytes = encode_text(&file.text, file.encoding);
     write_bytes_safely(path, &bytes, &file.fingerprint, rename)?;
     file.identity = Some(resolve_working_file_identity(path)?);
     file.fingerprint = FileFingerprint::Bytes(bytes);
@@ -287,31 +285,6 @@ fn read_current(path: &Path) -> Result<FileFingerprint, CompareError> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(FileFingerprint::Missing),
         Err(error) => Err(CompareError::io(path, error)),
     }
-}
-
-fn encode_text(text: &str, encoding: TextEncoding) -> Result<Vec<u8>, CompareError> {
-    let mut bytes = Vec::new();
-    match encoding {
-        TextEncoding::Utf8 { bom } => {
-            if bom {
-                bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
-            }
-            bytes.extend_from_slice(text.as_bytes());
-        }
-        TextEncoding::Utf16Le => {
-            bytes.extend_from_slice(&[0xff, 0xfe]);
-            for word in text.encode_utf16() {
-                bytes.extend_from_slice(&word.to_le_bytes());
-            }
-        }
-        TextEncoding::Utf16Be => {
-            bytes.extend_from_slice(&[0xfe, 0xff]);
-            for word in text.encode_utf16() {
-                bytes.extend_from_slice(&word.to_be_bytes());
-            }
-        }
-    }
-    Ok(bytes)
 }
 
 fn write_bytes_safely(

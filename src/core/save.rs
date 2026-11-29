@@ -30,9 +30,21 @@ pub fn save_text_safely(
     contents: &str,
     options: &SaveOptions,
 ) -> Result<(), CompareError> {
-    let path = path.as_ref();
+    let rendered = match options.line_ending {
+        LineEnding::Preserve => contents.to_owned(),
+        LineEnding::Lf => contents.replace("\r\n", "\n"),
+        LineEnding::Crlf => contents.replace("\r\n", "\n").replace('\n', "\r\n"),
+    };
+    save_bytes_safely(path.as_ref(), rendered.as_bytes(), options.overwrite)
+}
+
+pub(super) fn save_bytes_safely(
+    path: &Path,
+    contents: &[u8],
+    overwrite: bool,
+) -> Result<(), CompareError> {
     let existing = destination_permissions(path)?;
-    if existing.is_some() && !options.overwrite {
+    if existing.is_some() && !overwrite {
         return Err(CompareError {
             path: Some(path.to_path_buf()),
             kind: super::CompareErrorKind::Io,
@@ -51,11 +63,6 @@ pub fn save_text_safely(
         .as_nanos();
     let temporary = parent.join(format!(".{name}.versus-{stamp}.tmp"));
     let backup = parent.join(format!(".{name}.versus-{stamp}.backup"));
-    let rendered = match options.line_ending {
-        LineEnding::Preserve => contents.to_owned(),
-        LineEnding::Lf => contents.replace("\r\n", "\n"),
-        LineEnding::Crlf => contents.replace("\r\n", "\n").replace('\n', "\r\n"),
-    };
     let mut create = fs::OpenOptions::new();
     create.create_new(true).write(true);
     #[cfg(unix)]
@@ -67,12 +74,12 @@ pub fn save_text_safely(
         .open(&temporary)
         .map_err(|e| CompareError::io(&temporary, e))?;
     let write_result = (|| {
-        file.write_all(rendered.as_bytes())
+        file.write_all(contents)
             .map_err(|e| CompareError::io(&temporary, e))?;
         file.sync_all()
             .map_err(|e| CompareError::io(&temporary, e))?;
         let had_destination = destination_permissions(path)?.is_some();
-        if had_destination && !options.overwrite {
+        if had_destination && !overwrite {
             return Err(CompareError {
                 path: Some(path.to_path_buf()),
                 kind: super::CompareErrorKind::Io,

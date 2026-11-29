@@ -54,3 +54,28 @@ pub(super) fn decode_text(
         .map_err(|_| invalid("invalid UTF-16: unpaired surrogate"))?;
     Ok((text, encoding))
 }
+
+pub(super) fn encode_text(text: &str, encoding: TextEncoding) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    match encoding {
+        TextEncoding::Utf8 { bom } => {
+            if bom {
+                bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+            }
+            bytes.extend_from_slice(text.as_bytes());
+        }
+        TextEncoding::Utf16Le => {
+            bytes.extend_from_slice(&[0xff, 0xfe]);
+            for word in text.encode_utf16() {
+                bytes.extend_from_slice(&word.to_le_bytes());
+            }
+        }
+        TextEncoding::Utf16Be => {
+            bytes.extend_from_slice(&[0xfe, 0xff]);
+            for word in text.encode_utf16() {
+                bytes.extend_from_slice(&word.to_be_bytes());
+            }
+        }
+    }
+    bytes
+}

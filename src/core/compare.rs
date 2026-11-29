@@ -308,7 +308,10 @@ fn is_cancelled(cancellation: Option<&AtomicBool>) -> bool {
     cancellation.is_some_and(|value| value.load(Ordering::Relaxed))
 }
 
-pub(crate) fn read_text(path: &Path, limit: u64) -> Result<String, CompareError> {
+pub(super) fn read_text(
+    path: &Path,
+    limit: u64,
+) -> Result<(String, super::TextEncoding), CompareError> {
     let metadata = fs::metadata(path).map_err(|e| CompareError::io(path, e))?;
     let too_large = || CompareError {
         path: Some(path.to_owned()),
@@ -319,7 +322,7 @@ pub(crate) fn read_text(path: &Path, limit: u64) -> Result<String, CompareError>
         return Err(too_large());
     }
     let bytes = read_bounded_bytes(path, limit)?.ok_or_else(too_large)?;
-    decode_text(path, &bytes).map(|(text, _)| text)
+    decode_text(path, &bytes)
 }
 
 // Metadata can become stale while the file is open.

@@ -211,7 +211,11 @@ distinct state changes.
   without a GUI, combine disjoint edits and identical concurrent edits, and emit
   `OURS`/`THEIRS` conflict markers for incompatible overlapping changes. Inputs
   shall use the encodings and byte limit in SAV-02. BOM and line endings shall
-  be normalized for merge.
+  be normalized for merge computation. The output, including conflict markers,
+  shall use OURS's encoding and BOM convention and its most frequent line ending
+  (LF, CRLF, or CR). Ties use the first observed among the tied endings. If OURS
+  has no endings, output shall use LF. Formatting shall preserve the merge
+  result's terminal newline state.
   The output shall be refused if it exists unless overwrite is explicit. Exit
   codes shall be 0 for clean output, 1 for written conflicts, and 2 for errors.
 

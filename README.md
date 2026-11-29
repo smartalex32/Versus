@@ -381,10 +381,14 @@ and path options. These commands open the read-only Diff view.
 
 For a conventional three-way merge, run `--merge` with the common base, ours,
 theirs, and an output path. The command writes a merged text file with conflict
-markers where both sides changed the same base section. Exit status is 0 when no
-conflicts were found, 1 when conflict markers were written, and 2 when parsing,
-reading, or writing failed. Existing output is rejected unless `--overwrite` is
-passed:
+markers where both sides changed the same base section. Output keeps the encoding
+and BOM convention of ours (UTF-8 or BOM-marked UTF-16). All lines, including conflict
+markers, use the most frequent ending in ours. Ties use the first of the tied
+endings to appear. If ours has no line endings, output uses LF.
+
+Exit status is 0 when no conflicts were found, 1 when conflict markers were
+written, and 2 when parsing, reading, or writing failed. Existing output is
+rejected unless `--overwrite` is passed:
 
 ```sh
 versus --merge base.txt ours.txt theirs.txt --output merged.txt

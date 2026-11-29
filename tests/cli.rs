@@ -99,7 +99,7 @@ fn three_way_merge_accepts_mixed_utf16_and_utf8_inputs() {
         .encode_utf16()
         .flat_map(u16::to_be_bytes)
         .collect();
-    fs::write(&ours, le).unwrap();
+    fs::write(&ours, &le).unwrap();
     fs::write(&theirs, be).unwrap();
     let result = run(&[
         "--merge",
@@ -110,8 +110,66 @@ fn three_way_merge_accepts_mixed_utf16_and_utf8_inputs() {
         out.to_str().unwrap(),
     ]);
     assert!(result.status.success(), "{result:?}");
-    assert_eq!(fs::read(&out).unwrap(), "雪\n".as_bytes());
+    assert_eq!(fs::read(&out).unwrap(), le);
     fs::remove_dir_all(root).unwrap();
+}
+
+fn assert_merge_bytes(base: &[u8], ours: &[u8], theirs: &[u8], code: i32, expected: &[u8]) {
+    let root = sandbox(std::thread::current().name().unwrap_or("format"));
+    for (name, bytes) in [("base", base), ("ours", ours), ("theirs", theirs)] {
+        fs::write(root.join(name), bytes).unwrap();
+    }
+    let result = Command::new(env!("CARGO_BIN_EXE_versus"))
+        .current_dir(&root)
+        .args(["--merge", "base", "ours", "theirs", "--output", "out"])
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(code), "{result:?}");
+    assert_eq!(fs::read(root.join("out")).unwrap(), expected);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn merge_uses_dominant_ending_then_first_observed_on_ties() {
+    for (ours, expected) in [
+        ("a\nb\r\nc\r\nd", "a\r\nb\r\nc\r\nchanged"),
+        ("a\rb\nc\r\nd", "a\rb\rc\rchanged"),
+        ("a\r\nb\rc\nd", "a\r\nb\r\nc\r\nchanged"),
+    ] {
+        assert_merge_bytes(
+            b"a\nb\nc\nd",
+            ours.as_bytes(),
+            b"a\nb\nc\nchanged",
+            0,
+            expected.as_bytes(),
+        );
+    }
+    assert_merge_bytes(b"one", b"one", b"one\r\ntwo\r\n", 0, b"one\ntwo\n");
+}
+
+#[test]
+fn conflict_markers_follow_ours_encoding_and_endings() {
+    let ours = "\u{feff}雪\r\n";
+    let expected = "\u{feff}<<<<<<< OURS\r\n雪\r\n=======\r\nright\r\n>>>>>>> THEIRS\r\n";
+    assert_merge_bytes(
+        b"old\n",
+        ours.as_bytes(),
+        b"right\n",
+        1,
+        expected.as_bytes(),
+    );
+    let be = |s: &str| {
+        s.encode_utf16()
+            .flat_map(u16::to_be_bytes)
+            .collect::<Vec<_>>()
+    };
+    assert_merge_bytes(b"old\n", &be(ours), b"right\n", 1, &be(expected));
+}
+
+#[test]
+fn merge_preserves_content_bom_following_encoding_signature() {
+    let ours = "\u{feff}\u{feff}new";
+    assert_merge_bytes(b"old", ours.as_bytes(), b"old", 0, ours.as_bytes());
 }
 
 #[test]
