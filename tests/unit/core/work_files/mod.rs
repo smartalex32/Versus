@@ -263,3 +263,92 @@ fn post_move_validation_error_restores_the_moved_file() {
     assert!(file.is_dirty());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn concurrent_creation_blocks_publication_and_preserves_both_writers() {
+    use crate::core::replacement::rename_vacant;
+
+    for existing in [false, true] {
+        let root = temp(if existing {
+            "reclaimed"
+        } else {
+            "newly-claimed"
+        });
+        let path = root.join("file.txt");
+        if existing {
+            fs::write(&path, b"original").unwrap();
+        }
+        let mut file = load_working_file(Some(&path)).unwrap();
+        file.text = "edited".into();
+        let error = save_working_file_with_rename(&mut file, |from, to| {
+            if from.extension() == Some(OsStr::new("tmp")) {
+                fs::write(&path, b"another writer")?;
+            }
+            rename_vacant(from, to)
+        })
+        .unwrap_err();
+
+        assert_eq!(fs::read(&path).unwrap(), b"another writer");
+        assert!(file.is_dirty());
+        let reported = error.path.unwrap();
+        if existing {
+            assert!(error.message.contains(&*reported.to_string_lossy()));
+            assert_eq!(fs::read(reported).unwrap(), b"original");
+        } else {
+            assert_eq!(reported, path);
+            assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn copies_permissions_from_the_entry_actually_moved() {
+    use crate::core::replacement::rename_vacant;
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = temp("moved-permissions");
+    let path = root.join("file.txt");
+    fs::write(&path, b"baseline").unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    file.text = "edited".into();
+    save_working_file_with_rename(&mut file, |from, to| {
+        if from == path {
+            fs::set_permissions(from, fs::Permissions::from_mode(0o700))?;
+        }
+        rename_vacant(from, to)
+    })
+    .unwrap();
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    assert_eq!(fs::read(&path).unwrap(), b"edited");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn ambiguous_move_error_restores_an_original_already_moved() {
+    use crate::core::replacement::rename_vacant;
+
+    let root = temp("lost-move-reply");
+    let path = root.join("file.txt");
+    fs::write(&path, b"baseline").unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    file.text = "edited".into();
+    let error = save_working_file_with_rename(&mut file, |from, to| {
+        rename_vacant(from, to)?;
+        if from == path {
+            return Err(std::io::Error::other("lost reply"));
+        }
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(error.message, "lost reply");
+    assert_eq!(fs::read(&path).unwrap(), b"baseline");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    assert!(file.is_dirty());
+    fs::remove_dir_all(root).unwrap();
+}

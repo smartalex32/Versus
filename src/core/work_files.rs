@@ -12,9 +12,8 @@ use super::{CompareError, CompareErrorKind, DEFAULT_TEXT_SIZE_LIMIT};
 use std::{
     ffi::{OsStr, OsString},
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// Returns a filesystem-free identity for a working-copy path.  It removes
@@ -221,7 +220,7 @@ pub fn load_working_file(path: Option<&Path>) -> Result<WorkingFile, CompareErro
 /// Saves a working copy only if the original bytes still match the disk file.
 /// This protects a user's external edits without relying on timestamps.
 pub fn save_working_file(file: &mut WorkingFile) -> Result<(), CompareError> {
-    save_working_file_with_rename(file, |from, to| fs::rename(from, to))
+    save_working_file_with_rename(file, super::replacement::rename_vacant)
 }
 
 fn save_working_file_with_rename(
@@ -259,7 +258,26 @@ fn save_working_file_with_rename(
         });
     }
     let bytes = encode_text(&file.text, file.encoding);
-    write_bytes_safely(path, &bytes, &file.fingerprint, rename)?;
+    if let Some(parent) = path.parent() {
+        ensure_directory_chain(parent)?;
+    }
+    super::replacement::replace_user_file(
+        path,
+        &bytes,
+        matches!(file.fingerprint, FileFingerprint::Bytes(_)),
+        |original| {
+            if read_current(original)? == file.fingerprint {
+                Ok(())
+            } else {
+                Err(CompareError {
+                    path: Some(path.clone()),
+                    kind: CompareErrorKind::Io,
+                    message: "file changed outside Versus while saving".into(),
+                })
+            }
+        },
+        rename,
+    )?;
     file.identity = Some(resolve_working_file_identity(path)?);
     file.fingerprint = FileFingerprint::Bytes(bytes);
     Ok(())
@@ -285,115 +303,6 @@ fn read_current(path: &Path) -> Result<FileFingerprint, CompareError> {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(FileFingerprint::Missing),
         Err(error) => Err(CompareError::io(path, error)),
     }
-}
-
-fn write_bytes_safely(
-    path: &Path,
-    bytes: &[u8],
-    expected: &FileFingerprint,
-    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
-) -> Result<(), CompareError> {
-    let parent = path.parent().ok_or_else(|| CompareError {
-        path: Some(path.to_path_buf()),
-        kind: CompareErrorKind::InvalidPath,
-        message: "destination has no parent directory".into(),
-    })?;
-    ensure_directory_chain(parent)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = parent.join(format!(".{name}.versus-{stamp}.tmp"));
-    // Reserve a unique directory rather than a backup filename.  That keeps a
-    // concurrent save from replacing somebody else's recovery copy between a
-    // check and rename.
-    let backup_directory =
-        std::path::absolute(parent.join(format!(".{name}.versus-{stamp}.backup")))
-            .map_err(|error| CompareError::io(parent, error))?;
-    let backup = backup_directory.join("original");
-    let result = (|| {
-        fs::create_dir(&backup_directory)
-            .map_err(|error| CompareError::io(&backup_directory, error))?;
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| CompareError::io(&temporary, error))?;
-        output
-            .write_all(bytes)
-            .map_err(|error| CompareError::io(&temporary, error))?;
-        output
-            .sync_all()
-            .map_err(|error| CompareError::io(&temporary, error))?;
-        let existing = matches!(expected, FileFingerprint::Bytes(_));
-        // Check again immediately before moving the old file aside.  After it is
-        // moved we validate the backup bytes before allowing replacement.
-        if read_current(path)? != *expected {
-            return Err(CompareError {
-                path: Some(path.to_path_buf()),
-                kind: CompareErrorKind::Io,
-                message: "file changed outside Versus while saving".into(),
-            });
-        }
-        let permissions = if existing {
-            Some(
-                fs::metadata(path)
-                    .map_err(|error| CompareError::io(path, error))?
-                    .permissions(),
-            )
-        } else {
-            None
-        };
-        if let Some(permissions) = permissions.as_ref() {
-            // Applying the inherited mode before replacement avoids a window
-            // where a replacement has default permissions after the old file
-            // was already removed.
-            fs::set_permissions(&temporary, permissions.clone())
-                .map_err(|error| CompareError::io(&temporary, error))?;
-        }
-        if existing {
-            rename(path, &backup).map_err(|error| CompareError::io(path, error))?;
-        }
-        let replace = (|| {
-            if existing && read_current(&backup)? != *expected {
-                return Err(CompareError {
-                    path: Some(path.to_path_buf()),
-                    kind: CompareErrorKind::Io,
-                    message: "file changed outside Versus while saving".into(),
-                });
-            }
-            rename(&temporary, path).map_err(|error| CompareError::io(path, error))
-        })();
-        if let Err(save_error) = replace {
-            if existing && let Err(restore_error) = rename(&backup, path) {
-                return Err(CompareError {
-                    message: format!(
-                        "Could not save {}: {}. The original was not restored: {}. Recover it from {}",
-                        path.display(),
-                        save_error.message,
-                        restore_error,
-                        backup.display(),
-                    ),
-                    path: Some(backup),
-                    kind: CompareErrorKind::Io,
-                });
-            }
-            let _ = fs::remove_dir(&backup_directory);
-            return Err(save_error);
-        }
-        if existing {
-            let _ = fs::remove_file(backup);
-        }
-        let _ = fs::remove_dir(&backup_directory);
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-        // Keep a recovery backup if restoration failed.  It is safer to leave
-        // a uniquely named directory than to remove another writer's data.
-    }
-    result
 }
 
 fn ensure_directory_chain(parent: &Path) -> Result<(), CompareError> {

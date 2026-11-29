@@ -8,6 +8,8 @@ pub mod interactive;
 mod lazy_directory;
 mod merge;
 mod progress;
+mod replacement;
+pub use replacement::replace_config_file;
 mod save;
 pub mod search_replace;
 mod text_lines;
