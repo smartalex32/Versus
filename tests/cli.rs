@@ -153,10 +153,67 @@ fn three_way_merge_refuses_to_replace_output_without_overwrite() {
     assert_eq!(refused.status.code(), Some(2));
     assert_eq!(fs::read_to_string(&output).unwrap(), "keep\n");
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&output, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     let mut overwrite_args = args.to_vec();
     overwrite_args.push("--overwrite");
     let saved = run(&overwrite_args);
     assert!(saved.status.success());
     assert_eq!(fs::read_to_string(&output).unwrap(), "b\n");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&output).unwrap().permissions().mode() & 0o7777,
+            0o755
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn three_way_merge_refuses_live_and_dangling_output_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let root = sandbox("output-symlink");
+    let input = root.join("input");
+    let output = root.join("output");
+    let target = root.join("target");
+    fs::write(&input, "merged\n").unwrap();
+    symlink(&target, &output).unwrap();
+
+    for target_exists in [false, true] {
+        if target_exists {
+            fs::write(&target, "keep\n").unwrap();
+        }
+        let input = input.to_str().unwrap();
+        let args = [
+            "--merge",
+            input,
+            input,
+            input,
+            "--output",
+            output.to_str().unwrap(),
+        ];
+        for overwrite in [false, true] {
+            let mut args = args.to_vec();
+            if overwrite {
+                args.push("--overwrite");
+            }
+            let result = run(&args);
+            assert_eq!(result.status.code(), Some(2));
+            assert!(String::from_utf8_lossy(&result.stderr).contains("symlink"));
+            assert_eq!(fs::read_link(&output).unwrap(), target);
+            if target_exists {
+                assert_eq!(fs::read_to_string(&target).unwrap(), "keep\n");
+            } else {
+                assert!(!target.exists());
+            }
+        }
+    }
     fs::remove_dir_all(root).unwrap();
 }
