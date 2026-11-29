@@ -159,34 +159,52 @@ pub fn buffered_files_equal_cancellable(
     {
         return Ok(Some(false));
     }
+    let left_reader = fs::File::open(left).map_err(|e| CompareError::io(left, e))?;
+    let right_reader = fs::File::open(right).map_err(|e| CompareError::io(right, e))?;
+    buffered_readers_equal(
+        (left, left_reader),
+        (right, right_reader),
+        buffer_size,
+        cancellation,
+    )
+}
+
+fn buffered_readers_equal(
+    (left, mut left_reader): (&Path, impl Read),
+    (right, mut right_reader): (&Path, impl Read),
+    buffer_size: usize,
+    cancellation: Option<&AtomicBool>,
+) -> Result<Option<bool>, CompareError> {
     let size = buffer_size.max(1);
-    let mut left_reader = BufReader::with_capacity(
-        size,
-        fs::File::open(left).map_err(|e| CompareError::io(left, e))?,
-    );
-    let mut right_reader = BufReader::with_capacity(
-        size,
-        fs::File::open(right).map_err(|e| CompareError::io(right, e))?,
-    );
     let mut left_buffer = vec![0; size];
     let mut right_buffer = vec![0; size];
     loop {
         if is_cancelled(cancellation) {
             return Ok(None);
         }
-        let a = left_reader
-            .read(&mut left_buffer)
+        let left_count = read_chunk(&mut left_reader, &mut left_buffer)
             .map_err(|e| CompareError::io(left, e))?;
-        let b = right_reader
-            .read(&mut right_buffer)
+        let right_count = read_chunk(&mut right_reader, &mut right_buffer)
             .map_err(|e| CompareError::io(right, e))?;
-        if a != b || left_buffer[..a] != right_buffer[..b] {
+        if left_buffer[..left_count] != right_buffer[..right_count] {
             return Ok(Some(false));
         }
-        if a == 0 {
+        if left_count < size {
             return Ok(Some(true));
         }
     }
+}
+
+fn read_chunk(reader: &mut impl Read, buffer: &mut [u8]) -> std::io::Result<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        let count = reader.read(&mut buffer[filled..])?;
+        if count == 0 {
+            break;
+        }
+        filled += count;
+    }
+    Ok(filled)
 }
 
 /// Compares files as bounded UTF-8 text when an ignore option is active. Files
@@ -453,3 +471,7 @@ pub(crate) fn build_hunks(left: &[String], right: &[String]) -> Vec<DiffHunk> {
     }
     hunks
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/core/compare/mod.rs"]
+mod tests;
