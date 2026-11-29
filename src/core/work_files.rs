@@ -228,6 +228,13 @@ pub fn load_working_file(path: Option<&Path>) -> Result<WorkingFile, CompareErro
 /// Saves a working copy only if the original bytes still match the disk file.
 /// This protects a user's external edits without relying on timestamps.
 pub fn save_working_file(file: &mut WorkingFile) -> Result<(), CompareError> {
+    save_working_file_with_rename(file, |from, to| fs::rename(from, to))
+}
+
+fn save_working_file_with_rename(
+    file: &mut WorkingFile,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), CompareError> {
     let path = file.path.as_ref().ok_or_else(|| CompareError {
         path: None,
         kind: CompareErrorKind::InvalidPath,
@@ -259,9 +266,9 @@ pub fn save_working_file(file: &mut WorkingFile) -> Result<(), CompareError> {
         });
     }
     let bytes = encode_text(&file.text, file.encoding)?;
-    write_bytes_safely(path, &bytes, &file.fingerprint)?;
-    file.fingerprint = FileFingerprint::Bytes(bytes);
+    write_bytes_safely(path, &bytes, &file.fingerprint, rename)?;
     file.identity = Some(resolve_working_file_identity(path)?);
+    file.fingerprint = FileFingerprint::Bytes(bytes);
     Ok(())
 }
 
@@ -352,6 +359,7 @@ fn write_bytes_safely(
     path: &Path,
     bytes: &[u8],
     expected: &FileFingerprint,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> Result<(), CompareError> {
     let parent = path.parent().ok_or_else(|| CompareError {
         path: Some(path.to_path_buf()),
@@ -368,7 +376,9 @@ fn write_bytes_safely(
     // Reserve a unique directory rather than a backup filename.  That keeps a
     // concurrent save from replacing somebody else's recovery copy between a
     // check and rename.
-    let backup_directory = parent.join(format!(".{name}.versus-{stamp}.backup"));
+    let backup_directory =
+        std::path::absolute(parent.join(format!(".{name}.versus-{stamp}.backup")))
+            .map_err(|error| CompareError::io(parent, error))?;
     let backup = backup_directory.join("original");
     let result = (|| {
         fs::create_dir(&backup_directory)
@@ -411,21 +421,34 @@ fn write_bytes_safely(
                 .map_err(|error| CompareError::io(&temporary, error))?;
         }
         if existing {
-            fs::rename(path, &backup).map_err(|error| CompareError::io(path, error))?;
-            if read_current(&backup)? != *expected {
-                let _ = fs::rename(&backup, path);
+            rename(path, &backup).map_err(|error| CompareError::io(path, error))?;
+        }
+        let replace = (|| {
+            if existing && read_current(&backup)? != *expected {
                 return Err(CompareError {
                     path: Some(path.to_path_buf()),
                     kind: CompareErrorKind::Io,
                     message: "file changed outside Versus while saving".into(),
                 });
             }
-        }
-        if let Err(error) = fs::rename(&temporary, path) {
-            if existing {
-                let _ = fs::rename(&backup, path);
+            rename(&temporary, path).map_err(|error| CompareError::io(path, error))
+        })();
+        if let Err(save_error) = replace {
+            if existing && let Err(restore_error) = rename(&backup, path) {
+                return Err(CompareError {
+                    message: format!(
+                        "Could not save {}: {}. The original was not restored: {}. Recover it from {}",
+                        path.display(),
+                        save_error.message,
+                        restore_error,
+                        backup.display(),
+                    ),
+                    path: Some(backup),
+                    kind: CompareErrorKind::Io,
+                });
             }
-            return Err(CompareError::io(path, error));
+            let _ = fs::remove_dir(&backup_directory);
+            return Err(save_error);
         }
         if existing {
             let _ = fs::remove_file(backup);

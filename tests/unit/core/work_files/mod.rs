@@ -147,3 +147,119 @@ fn symlink_relative_parent_is_never_followed_when_listing_children() {
     );
     let _ = fs::remove_dir_all(root);
 }
+
+#[test]
+fn failed_replacement_and_restore_report_both_errors_and_keep_original() {
+    let root = temp("failed-restore");
+    let path = root.join("file.txt");
+    let original = b"\xef\xbb\xbforiginal\r\n";
+    fs::write(&path, original).unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    file.text = "edited".into();
+
+    let error = save_working_file_with_rename(&mut file, |from, to| {
+        if to == path {
+            let message = if from.ends_with("original") {
+                "restore blocked"
+            } else {
+                "replacement blocked"
+            };
+            return Err(std::io::Error::other(message));
+        }
+        fs::rename(from, to)
+    })
+    .unwrap_err();
+
+    let backup = error.path.unwrap();
+    assert!(backup.is_absolute() && backup.ends_with("original"));
+    assert!(error.message.contains(&*backup.to_string_lossy()));
+    assert!(error.message.contains(&*path.to_string_lossy()));
+    assert!(error.message.contains("original was not restored"));
+    assert!(error.message.contains("replacement blocked"));
+    assert!(error.message.contains("restore blocked"));
+    assert_eq!(fs::read(backup).unwrap(), original);
+    assert!(!path.exists());
+    assert!(file.is_dirty());
+    assert_eq!(file.text, "edited");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn post_move_fingerprint_failure_reports_unrestored_external_bytes() {
+    let root = temp("changed-before-restore");
+    let path = root.join("file.txt");
+    fs::write(&path, b"baseline").unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    file.text = "edited".into();
+
+    let error = save_working_file_with_rename(&mut file, |from, to| {
+        if from == path {
+            fs::write(from, b"external edit")?;
+            return fs::rename(from, to);
+        }
+        assert!(from.ends_with("original"));
+        Err(std::io::Error::other("restore blocked"))
+    })
+    .unwrap_err();
+
+    let backup = error.path.unwrap();
+    assert!(error.message.contains(&*backup.to_string_lossy()));
+    assert!(error.message.contains("file changed outside Versus"));
+    assert!(error.message.contains("restore blocked"));
+    assert_eq!(fs::read(backup).unwrap(), b"external edit");
+    assert!(file.is_dirty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn successful_restore_returns_replacement_error_and_cleans_up() {
+    let root = temp("successful-restore");
+    let path = root.join("file.txt");
+    fs::write(&path, b"original\r\n").unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    file.text = "edited".into();
+
+    let error = save_working_file_with_rename(&mut file, |from, to| {
+        if from.extension() == Some(OsStr::new("tmp")) {
+            return Err(std::io::Error::other("replacement blocked"));
+        }
+        fs::rename(from, to)
+    })
+    .unwrap_err();
+
+    assert_eq!(error.path.as_ref(), Some(&path));
+    assert_eq!(error.message, "replacement blocked");
+    assert_eq!(fs::read(path).unwrap(), b"original\r\n");
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    assert!(file.is_dirty());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn post_move_validation_error_restores_the_moved_file() {
+    let root = temp("restore-after-validation-error");
+    let path = root.join("file.txt");
+    fs::write(&path, b"baseline").unwrap();
+    let mut file = load_working_file(Some(&path)).unwrap();
+    file.text = "edited".into();
+
+    let error = save_working_file_with_rename(&mut file, |from, to| {
+        if from == path {
+            fs::OpenOptions::new()
+                .write(true)
+                .open(from)?
+                .set_len(DEFAULT_TEXT_SIZE_LIMIT + 1)?;
+        }
+        fs::rename(from, to)
+    })
+    .unwrap_err();
+
+    assert_eq!(error.kind, CompareErrorKind::TooLarge);
+    assert_eq!(
+        fs::metadata(path).unwrap().len(),
+        DEFAULT_TEXT_SIZE_LIMIT + 1
+    );
+    assert_eq!(fs::read_dir(&root).unwrap().count(), 1);
+    assert!(file.is_dirty());
+    fs::remove_dir_all(root).unwrap();
+}
