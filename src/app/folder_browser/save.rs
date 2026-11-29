@@ -75,6 +75,7 @@ impl FolderBrowser {
             return;
         }
 
+        let mut errors: Vec<_> = self.error.take().into_iter().collect();
         let mut saved_files = BTreeMap::new();
         for (path, result) in events {
             if let Some(job) = &mut self.save {
@@ -84,10 +85,11 @@ impl FolderBrowser {
                 Ok(saved) => {
                     saved_files.insert(path, saved);
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => errors.push(error),
             }
         }
-        view.update_saved_files(&saved_files);
+        errors.extend(view.update_saved_files(&saved_files));
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
         self.working = view.export_working_files();
         if complete || disconnected {
             self.save = None;

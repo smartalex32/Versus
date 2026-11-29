@@ -324,7 +324,7 @@ impl InteractiveView {
                     Err(error) => errors.push(error),
                 }
             }
-            self.update_saved_files(&saved);
+            errors.extend(self.update_saved_files(&saved));
             self.status = format!("Saved {} working copies.", saved.len());
             self.error = (!errors.is_empty()).then(|| errors.join("\n"));
         }

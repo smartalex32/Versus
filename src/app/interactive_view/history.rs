@@ -75,11 +75,7 @@ impl InteractiveView {
         }
         let participants = prepared.iter().map(|(key, _, _, _)| key.clone()).collect();
         for (key, path, file, document) in prepared {
-            self.aliases.insert(path.clone(), key.clone());
-            if let Some(path) = &file.path {
-                self.aliases.insert(path.clone(), key.clone());
-            }
-            self.aliases.insert(key.clone(), key.clone());
+            self.register_aliases(path.clone(), &key, &file);
             if let Some(entry) = self.documents.get_mut(&key) {
                 *self.workspace.retained_mut(entry.id) = document;
                 *entry = RetainedFile::from_snapshot(entry.id, file);

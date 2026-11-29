@@ -319,15 +319,41 @@ impl InteractiveView {
     }
     pub(super) fn register_file(&mut self, path: PathBuf, file: WorkingFile) {
         let key = file.identity_key();
-        self.aliases.insert(path, key.clone());
-        if let Some(original) = &file.path {
-            self.aliases.insert(original.clone(), key.clone());
+        // Loaders use retained snapshots. When one finishes across a first
+        // save, its native document may already have a newer identity.
+        if let Some(native) = &file.path
+            && let Some(current) = self.aliases.get(native)
+            && let Some(entry) = self.documents.get(current)
+            && entry.path.as_ref() == Some(native)
+            && (file.fingerprint == versus::FileFingerprint::Missing
+                || entry.fingerprint == versus::FileFingerprint::Missing)
+        {
+            self.aliases.insert(path, current.clone());
+            return;
         }
-        self.aliases.insert(key.clone(), key.clone());
+        self.register_aliases(path, &key, &file);
         self.documents.entry(key).or_insert_with(|| {
             let document = InteractiveDocument::from_content(file.content.clone());
             RetainedFile::from_snapshot(self.workspace.retain(document), file)
         });
+    }
+    pub(super) fn register_aliases(
+        &mut self,
+        path: PathBuf,
+        key: &std::path::Path,
+        file: &WorkingFile,
+    ) {
+        self.aliases.insert(path, key.to_path_buf());
+        if let Some(original) = &file.path {
+            self.aliases.insert(original.clone(), key.to_path_buf());
+        }
+        // A provisional key can be a different file's native spelling in a
+        // case-sensitive Windows directory. Only cache actual paths until save.
+        if file.fingerprint != versus::FileFingerprint::Missing {
+            self.aliases
+                .entry(key.to_path_buf())
+                .or_insert_with(|| key.to_path_buf());
+        }
     }
     pub(in crate::app) fn export_working_files(&self) -> BTreeMap<PathBuf, WorkingFile> {
         self.aliases
@@ -412,18 +438,67 @@ impl InteractiveView {
         }
     }
     /// A completed save advances the baseline, while later edits remain in memory.
-    pub(in crate::app) fn update_saved_files(&mut self, files: &BTreeMap<PathBuf, WorkingFile>) {
+    pub(in crate::app) fn update_saved_files(
+        &mut self,
+        files: &BTreeMap<PathBuf, WorkingFile>,
+    ) -> Vec<String> {
+        let mut conflicts = Vec::new();
         for (path, saved) in files {
             let key = saved.identity_key();
-            if let Some(entry) = self.documents.get_mut(&key) {
-                *entry = RetainedFile::from_snapshot(entry.id, saved.clone());
-                self.workspace
-                    .retained_mut(entry.id)
-                    .mark_saved_text(saved.content.snapshot());
-            } else {
+            let previous = saved
+                .path
+                .as_ref()
+                .and_then(|native| self.aliases.get(native))
+                .filter(|alias| {
+                    let entry = &self.documents[*alias];
+                    entry.path == saved.path
+                        && entry.fingerprint == versus::FileFingerprint::Missing
+                })
+                .cloned()
+                .unwrap_or_else(|| key.clone());
+            let Some(id) = self.documents.get(&previous).map(|entry| entry.id) else {
                 self.register_file(path.clone(), saved.clone());
+                continue;
+            };
+            self.workspace
+                .retained_mut(id)
+                .mark_saved_text(saved.content.snapshot());
+            if previous == key {
+                self.documents
+                    .insert(key, RetainedFile::from_snapshot(id, saved.clone()));
+                continue;
             }
+            if let Some(other) = self.documents.get(&key) {
+                let doc = self.workspace.retained(other.id);
+                if doc.is_dirty() || doc.next_undo_tag().is_some() || doc.next_redo_tag().is_some()
+                {
+                    // Keep both independent edit histories accessible. The old
+                    // identity makes another save fail closed on revalidation.
+                    self.documents.get_mut(&previous).unwrap().fingerprint =
+                        saved.fingerprint.clone();
+                    conflicts.push(format!("{} was saved, but another working copy has its own edit history. Copy any pending edits before reopening the workspace.", path.display()));
+                    continue;
+                }
+                // Release the redundant snapshot without shifting stable document IDs.
+                *self.workspace.retained_mut(other.id) = InteractiveDocument::new("");
+            }
+            self.documents.remove(&previous);
+            for retained_key in self
+                .aliases
+                .values_mut()
+                .chain(self.batches.values_mut().flatten())
+            {
+                if *retained_key == previous {
+                    *retained_key = key.clone();
+                }
+            }
+            self.aliases.insert(key.clone(), key.clone());
+            self.documents
+                .insert(key, RetainedFile::from_snapshot(id, saved.clone()));
+            self.activate_side_workspace();
+            self.invalidate_diff();
         }
+        conflicts
     }
 }
 
