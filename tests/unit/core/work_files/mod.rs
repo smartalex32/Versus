@@ -13,12 +13,12 @@ fn utf16_and_external_changes_are_preserved_and_detected() {
     let file = root.join("a.txt");
     fs::write(&file, [0xff, 0xfe, b'h', 0, b'i', 0, b'\r', 0, b'\n', 0]).unwrap();
     let mut working = load_working_file(Some(&file)).unwrap();
-    assert_eq!(working.text, "hi\r\n");
-    working.text.push('!');
+    assert_eq!(working.text(), "hi\r\n");
+    working.content.set_text(format!("{}!", working.text()));
     save_working_file(&mut working).unwrap();
     assert_eq!(&fs::read(&file).unwrap()[..2], &[0xff, 0xfe]);
     fs::write(&file, "outside").unwrap();
-    working.text.push('?');
+    working.content.set_text(format!("{}?", working.text()));
     assert!(save_working_file(&mut working).is_err());
     let _ = fs::remove_dir_all(root);
 }
@@ -79,7 +79,7 @@ fn missing_save_parent_is_created_without_losing_the_destination() {
     let root = temp("nested-save");
     let destination = root.join("new/nested/file.txt");
     let mut file = load_working_file(Some(destination.as_path())).unwrap();
-    file.text = "created\n".into();
+    file.content.set_text("created\n");
     save_working_file(&mut file).unwrap();
     assert_eq!(fs::read_to_string(destination).unwrap(), "created\n");
     let _ = fs::remove_dir_all(root);
@@ -112,7 +112,7 @@ fn save_rejects_a_parent_alias_that_changes_physical_destination() {
     let mut file = load_working_file(Some(alias.as_path())).unwrap();
     fs::remove_file(&link).unwrap();
     symlink(&second, &link).unwrap();
-    file.text = "edited".into();
+    file.content.set_text("edited");
     assert!(save_working_file(&mut file).is_err());
     assert_eq!(
         fs::read_to_string(second.join("file.txt")).unwrap(),
@@ -155,7 +155,7 @@ fn failed_replacement_and_restore_report_both_errors_and_keep_original() {
     let original = b"\xef\xbb\xbforiginal\r\n";
     fs::write(&path, original).unwrap();
     let mut file = load_working_file(Some(&path)).unwrap();
-    file.text = "edited".into();
+    file.content.set_text("edited");
 
     let error = save_working_file_with_rename(&mut file, |from, to| {
         if to == path {
@@ -180,7 +180,7 @@ fn failed_replacement_and_restore_report_both_errors_and_keep_original() {
     assert_eq!(fs::read(backup).unwrap(), original);
     assert!(!path.exists());
     assert!(file.is_dirty());
-    assert_eq!(file.text, "edited");
+    assert_eq!(file.text(), "edited");
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -190,7 +190,7 @@ fn post_move_fingerprint_failure_reports_unrestored_external_bytes() {
     let path = root.join("file.txt");
     fs::write(&path, b"baseline").unwrap();
     let mut file = load_working_file(Some(&path)).unwrap();
-    file.text = "edited".into();
+    file.content.set_text("edited");
 
     let error = save_working_file_with_rename(&mut file, |from, to| {
         if from == path {
@@ -217,7 +217,7 @@ fn successful_restore_returns_replacement_error_and_cleans_up() {
     let path = root.join("file.txt");
     fs::write(&path, b"original\r\n").unwrap();
     let mut file = load_working_file(Some(&path)).unwrap();
-    file.text = "edited".into();
+    file.content.set_text("edited");
 
     let error = save_working_file_with_rename(&mut file, |from, to| {
         if from.extension() == Some(OsStr::new("tmp")) {
@@ -241,7 +241,7 @@ fn post_move_validation_error_restores_the_moved_file() {
     let path = root.join("file.txt");
     fs::write(&path, b"baseline").unwrap();
     let mut file = load_working_file(Some(&path)).unwrap();
-    file.text = "edited".into();
+    file.content.set_text("edited");
 
     let error = save_working_file_with_rename(&mut file, |from, to| {
         if from == path {
@@ -279,7 +279,7 @@ fn concurrent_creation_blocks_publication_and_preserves_both_writers() {
             fs::write(&path, b"original").unwrap();
         }
         let mut file = load_working_file(Some(&path)).unwrap();
-        file.text = "edited".into();
+        file.content.set_text("edited");
         let error = save_working_file_with_rename(&mut file, |from, to| {
             if from.extension() == Some(OsStr::new("tmp")) {
                 fs::write(&path, b"another writer")?;
@@ -313,7 +313,7 @@ fn copies_permissions_from_the_entry_actually_moved() {
     fs::write(&path, b"baseline").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
     let mut file = load_working_file(Some(&path)).unwrap();
-    file.text = "edited".into();
+    file.content.set_text("edited");
     save_working_file_with_rename(&mut file, |from, to| {
         if from == path {
             fs::set_permissions(from, fs::Permissions::from_mode(0o700))?;
@@ -337,7 +337,7 @@ fn ambiguous_move_error_restores_an_original_already_moved() {
     let path = root.join("file.txt");
     fs::write(&path, b"baseline").unwrap();
     let mut file = load_working_file(Some(&path)).unwrap();
-    file.text = "edited".into();
+    file.content.set_text("edited");
     let error = save_working_file_with_rename(&mut file, |from, to| {
         rename_vacant(from, to)?;
         if from == path {

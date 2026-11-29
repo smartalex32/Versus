@@ -41,7 +41,7 @@ fn refresh_repopulates_exclusions_and_rereads_changed_files() {
     click_dialog(&mut browser, &mut view, &ctx, refresh.center());
     wait(&mut browser);
     let file = &browser.search_state.results.as_ref().unwrap().files[0];
-    assert_eq!(file.working_file.text, "match new\nmatch added\n");
+    assert_eq!(file.working_file.text(), "match new\nmatch added\n");
     assert_eq!(browser.search_state.selected_hits.len(), 2);
     browser.search_state.replacement = "found".into();
     browser.replace_matches(&mut view, false);
@@ -306,14 +306,14 @@ fn reopening_completed_search_rereads_files_and_repopulates_exclusions() {
         assert_eq!(
             browser.search_state.results.as_ref().unwrap().files[0]
                 .working_file
-                .text,
+                .text(),
             "match new\nmatch added\n"
         );
         assert_eq!(browser.search_state.replacement, "replacement");
         assert_eq!(browser.search_state.scope, SearchScope::Left);
         close(&mut browser, &mut view);
         let mut dirty = load_working_file(Some(&path)).unwrap();
-        dirty.text = "match in memory\n".into();
+        dirty.content.set_text("match in memory\n");
         view.ingest_working_files(&BTreeMap::from([(path.clone(), dirty)]));
         browser.open_search();
         dialog_frame(&mut browser, &mut view, &ctx, vec![]).drop_without_applying_deltas();
@@ -322,7 +322,7 @@ fn reopening_completed_search_rereads_files_and_repopulates_exclusions() {
         assert_eq!(
             browser.search_state.results.as_ref().unwrap().files[0]
                 .working_file
-                .text,
+                .text(),
             "match in memory\n"
         );
         assert!(view.any_dirty());

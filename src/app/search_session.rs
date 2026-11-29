@@ -64,7 +64,7 @@ pub(super) fn advance_results(
         })?;
         let identity = base.identity_key();
         let updated = working_file_for_identity(working, &identity)?;
-        if updated.text != change.after {
+        if updated.text() != change.after.as_ref() {
             return Err(format!(
                 "{} changed after replacement; run Find again.",
                 change.path.display()
@@ -81,7 +81,7 @@ pub(super) fn advance_results(
             next_files.push(file);
             continue;
         };
-        if file.working_file.text != change.before {
+        if file.working_file.text() != change.before.as_ref() {
             return Err(format!(
                 "{} changed after Find; run Find again.",
                 file.path.display()
@@ -98,7 +98,7 @@ pub(super) fn advance_results(
                 continue;
             }
             let shifted =
-                shift_range(&hit.range, &change.edits, &updated.text).ok_or_else(|| {
+                shift_range(&hit.range, &change.edits, updated.text()).ok_or_else(|| {
                     format!(
                         "{} changed at a search result; run Find again.",
                         file.path.display()
@@ -106,14 +106,14 @@ pub(super) fn advance_results(
                 })?;
             // This check makes an offset-shift bug fail closed.  It also keeps
             // an old match from targeting text newly produced by replacement.
-            if updated.text.get(shifted.clone()) != Some(hit.matched.as_str()) {
+            if updated.text().get(shifted.clone()) != Some(hit.matched.as_str()) {
                 return Err(format!(
                     "{} changed at a search result; run Find again.",
                     file.path.display()
                 ));
             }
             hit.range = shifted.clone();
-            hit.line = line_for_offset(&updated.text, shifted.start);
+            hit.line = line_for_offset(updated.text(), shifted.start);
             hits.push(hit);
         }
         file.hits = hits;
@@ -165,11 +165,11 @@ fn validate_change(change: &SearchChange) -> Result<(), String> {
         }
         previous_end = range.end;
     }
-    let mut expected = change.before.clone();
+    let mut expected = change.before.to_string();
     for (range, replacement) in change.edits.iter().rev() {
         expected.replace_range(range.clone(), replacement);
     }
-    if expected != change.after {
+    if expected != change.after.as_ref() {
         return Err(format!(
             "{} has an invalid replacement preview; run Find again.",
             change.path.display()
@@ -188,7 +188,7 @@ fn working_file_for_identity(
     let Some(first) = matches.next() else {
         return Err("replacement working copy is unavailable; run Find again.".into());
     };
-    if matches.any(|file| file.text != first.text) {
+    if matches.any(|file| file.text() != first.text()) {
         return Err("replacement aliases disagree; run Find again.".into());
     }
     Ok(first.clone())

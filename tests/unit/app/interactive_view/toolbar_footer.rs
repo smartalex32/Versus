@@ -49,10 +49,7 @@ fn unsaved_indicator_sits_between_activity_and_save_with_guidance_on_left() {
             set_theme(&ctx, theme);
             ctx.set_zoom_factor(zoom);
             let mut view = view("left\n", "right\n");
-            view.workspace
-                .as_mut()
-                .unwrap()
-                .set_text(TwoWaySide::Left, "changed\n");
+            view.workspace.set_text(TwoWaySide::Left, "changed\n");
             for _ in 0..3 {
                 frame(&mut view, &ctx, vec![]).drop_without_applying_deltas();
             }
@@ -111,10 +108,7 @@ fn save_both_tracks_per_side_save_availability_and_only_previews_changed_files()
                 .unwrap()
                 .enabled()
         );
-        view.workspace
-            .as_mut()
-            .unwrap()
-            .set_text(side_of(side), "changed\n");
+        view.workspace.set_text(side_of(side), "changed\n");
         for _ in 0..2 {
             frame(&mut view, &ctx, vec![]).drop_without_applying_deltas();
         }
@@ -130,14 +124,8 @@ fn save_both_tracks_per_side_save_availability_and_only_previews_changed_files()
         view.move_history(false);
     }
     // A single loaded editable file still has an active Save Both action.
-    let file = view.files.as_ref().unwrap()[0].clone();
-    view.files = None;
-    view.paths = None;
-    view.side_sources = [Some("left.rs".into()), None];
-    view.side_files = [Some(file), None];
+    view.open_side(1, None);
     view.workspace
-        .as_mut()
-        .unwrap()
         .set_text(TwoWaySide::Left, "single changed\n");
     for _ in 0..2 {
         frame(&mut view, &ctx, vec![]).drop_without_applying_deltas();
@@ -158,14 +146,8 @@ fn save_both_matches_toolbar_feedback_and_still_opens_a_preview() {
         let ctx = egui::Context::default();
         set_theme(&ctx, theme);
         let mut view = view("left\n", "right\n");
-        view.workspace
-            .as_mut()
-            .unwrap()
-            .set_text(TwoWaySide::Left, "edited left\n");
-        view.workspace
-            .as_mut()
-            .unwrap()
-            .set_text(TwoWaySide::Right, "edited right\n");
+        view.workspace.set_text(TwoWaySide::Left, "edited left\n");
+        view.workspace.set_text(TwoWaySide::Right, "edited right\n");
         let output = frame(&mut view, &ctx, vec![]);
         let button = ctx.read_response(egui::Id::new("Save Both")).unwrap().rect;
         let caption = output
@@ -280,13 +262,11 @@ fn merge_toolbar_toggles_diff_controls_and_legends_without_resetting_edits() {
             view.diff_options = [true, false, true];
             view.set_run_diff(true);
             view.workspace
-                .as_mut()
-                .unwrap()
                 .edit_bytes(TwoWaySide::Left, 0..0, "edited\n".into())
                 .unwrap();
             view.caret = [1, 0];
             view.invalidate_diff();
-            let undo = view.workspace.as_ref().unwrap().next_undo_tag();
+            let undo = view.workspace.next_undo_tag();
             let mut output = frame(&mut view, &ctx, vec![]);
             output.textures_delta.clear();
             let legend_labels: Vec<_> = output
@@ -318,7 +298,7 @@ fn merge_toolbar_toggles_diff_controls_and_legends_without_resetting_edits() {
                 );
             }
             assert_eq!(view.working_text(0), Some("edited\nleft\n"));
-            assert_eq!(view.workspace.as_ref().unwrap().next_undo_tag(), undo);
+            assert_eq!(view.workspace.next_undo_tag(), undo);
             assert_eq!(view.caret, [1, 0]);
             assert_eq!(view.merge_options, [false, true, true]);
             assert_eq!(view.diff_options, [true, false, true]);

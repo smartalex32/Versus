@@ -1,7 +1,7 @@
 //! Shared fixtures and capability test modules for FolderBrowser.
 
 use super::overlay::{build_merged_folder_cache, compare_overlay_files, overlay_signature};
-use super::save::{pending_save_files, retain_saved_snapshot};
+use super::save::pending_save_files;
 use super::search_state::SearchJob;
 use super::*;
 use std::fs;
@@ -73,9 +73,9 @@ fn streamed_file(side: usize, id: u64, text: &str) -> versus::SearchFileResults 
         working_file: WorkingFile {
             identity: None,
             path: Some(path.clone()),
-            text: text.into(),
+            content: versus::DocumentText::new(text),
             encoding: TextEncoding::Utf8 { bom: false },
-            fingerprint: FileFingerprint::Bytes(text.as_bytes().to_vec()),
+            fingerprint: FileFingerprint::Bytes(text.as_bytes().into()),
         },
         hits: vec![versus::SearchHit {
             id,

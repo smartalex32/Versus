@@ -9,10 +9,13 @@ fn single_side_edits_undo_redo_and_repeated_saves_use_fresh_fingerprints() {
     std::fs::create_dir_all(&root).unwrap();
     let path = root.join("only.txt");
     std::fs::write(&path, "old\n").unwrap();
-    let mut view = partial_view(path.clone(), "old\n");
+    let mut view = InteractiveView {
+        editing: true,
+        ..Default::default()
+    };
+    view.register_file(path.clone(), load_working_file(Some(&path)).unwrap());
+    view.open_side(0, Some(path.clone()));
     view.workspace
-        .as_mut()
-        .unwrap()
         .edit_bytes(TwoWaySide::Left, 0..0, "first ".into())
         .unwrap();
     view.selected_side = 0;
@@ -24,26 +27,20 @@ fn single_side_edits_undo_redo_and_repeated_saves_use_fresh_fingerprints() {
     view.save_sides(vec![0]);
     settle_save(&mut view, &ctx);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "first old\n");
-    assert!(!view.workspace.as_ref().unwrap().is_dirty(TwoWaySide::Left));
-    view.workspace
-        .as_mut()
-        .unwrap()
-        .set_text(TwoWaySide::Left, "second\n");
+    assert!(!view.workspace.is_dirty(TwoWaySide::Left));
+    view.workspace.set_text(TwoWaySide::Left, "second\n");
     view.save_sides(vec![0]);
     settle_save(&mut view, &ctx);
     assert_eq!(std::fs::read_to_string(&path).unwrap(), "second\n");
-    assert!(!view.workspace.as_ref().unwrap().is_dirty(TwoWaySide::Left));
+    assert!(!view.workspace.is_dirty(TwoWaySide::Left));
     let _ = std::fs::remove_dir_all(root);
 }
 #[test]
 fn pending_or_failed_peer_load_preserves_healthy_side_editor_and_history() {
     let mut view = partial_view(PathBuf::from("left.txt"), "left\n");
     view.workspace
-        .as_mut()
-        .unwrap()
         .edit_bytes(TwoWaySide::Left, 0..0, "edited ".into())
         .unwrap();
-    view.publish_active();
     view.selected_side = 0;
     view.scroll[0] = 37.0;
     let editor = egui::Id::new(("two-way-edit", view.side_generation[0], 0usize));
@@ -99,9 +96,9 @@ fn cached_side_reopen_promotes_to_a_canonical_pair() {
             WorkingFile {
                 identity: None,
                 path: Some(path),
-                text: text.into(),
+                content: versus::DocumentText::new(text),
                 encoding: versus::TextEncoding::Utf8 { bom: false },
-                fingerprint: versus::FileFingerprint::Bytes(text.as_bytes().to_vec()),
+                fingerprint: versus::FileFingerprint::Bytes(text.as_bytes().into()),
             },
         );
     }
@@ -114,7 +111,65 @@ fn cached_side_reopen_promotes_to_a_canonical_pair() {
         view.pair_paths().unwrap(),
         &[PathBuf::from("left.txt"), PathBuf::from("right.txt")]
     );
-    assert!(view.files.is_some() && view.workspace.is_some());
+    assert!(view.has_actual_pair() && view.workspace.active().is_some());
     view.set_run_diff(true);
     assert!(view.loaded_pair_comparison().is_none());
+}
+
+#[test]
+#[ignore = "manual peak RSS measurement with a 32 MiB working file"]
+fn large_document_snapshot_peak_rss() {
+    let dir = std::env::temp_dir().join(format!("versus-memory-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths = [dir.join("large"), dir.join("empty")];
+    let mut output = std::fs::File::create(&paths[0]).unwrap();
+    for _ in 0..512 {
+        std::io::Write::write_all(&mut output, &[b'x'; 65536]).unwrap();
+    }
+    drop(output);
+    std::fs::write(&paths[1], "").unwrap();
+    let mut view = InteractiveView::default();
+    for path in &paths {
+        view.register_file(path.clone(), load_working_file(Some(path)).unwrap());
+    }
+    view.activate_pair(paths.clone());
+    let original = view.export_working_files();
+    view.workspace
+        .edit_bytes(TwoWaySide::Left, 0..1, "y".into())
+        .unwrap();
+    view.invalidate_diff();
+    let edited = view.export_working_files();
+    assert_eq!(original[&paths[0]].text().as_bytes()[0], b'x');
+    assert_eq!(edited[&paths[0]].text().as_bytes()[0], b'y');
+    assert!(edited[&paths[0]].is_dirty());
+    std::hint::black_box((original, edited, view));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn alternate_paths_edit_one_document_and_export_immutable_versions() {
+    let mut view = view("original", "peer");
+    let path = PathBuf::from("left.rs");
+    let alias = PathBuf::from("other-spelling.rs");
+    let original = view.export_working_files()[&path].clone();
+    view.register_file(alias.clone(), original.clone());
+    view.activate_pair([path.clone(), alias.clone()]);
+    view.workspace.set_text(TwoWaySide::Right, "edited");
+    assert_eq!(view.workspace.text(TwoWaySide::Left), "edited");
+    let files = view.export_working_files();
+    assert_eq!(files[&alias].path.as_ref(), Some(&path));
+    assert!(Arc::ptr_eq(
+        &files[&alias].content.snapshot(),
+        &files[&path].content.snapshot()
+    ));
+    let (versus::FileFingerprint::Bytes(old), versus::FileFingerprint::Bytes(current)) =
+        (&original.fingerprint, &files[&alias].fingerprint)
+    else {
+        panic!("expected loaded fingerprints")
+    };
+    assert!(Arc::ptr_eq(old, current));
+    assert!(view.workspace.undo());
+    assert_eq!(original.text(), "original");
+    assert_eq!(files[&alias].text(), "edited");
+    assert!(!view.any_dirty());
 }

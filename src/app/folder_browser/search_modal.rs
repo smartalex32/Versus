@@ -406,7 +406,7 @@ impl FolderBrowser {
                                             if search_result_rows::result_row(
                                                 ui,
                                                 hit,
-                                                &file.working_file.text,
+                                                file.working_file.text(),
                                             ) {
                                                 removed.push(hit.id);
                                             }

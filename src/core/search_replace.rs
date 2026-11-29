@@ -388,7 +388,7 @@ where
             Err(error) => return Err(error),
         },
     };
-    let text = &working_file.text;
+    let text = working_file.text();
     let mut hits = Vec::new();
     let mut emitted_file = false;
     let mut line = 1;
@@ -474,8 +474,8 @@ fn sides(scope: SearchScope) -> &'static [usize] {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchChange {
     pub path: PathBuf,
-    pub before: String,
-    pub after: String,
+    pub before: std::sync::Arc<str>,
+    pub after: std::sync::Arc<str>,
     pub hit_ids: Vec<u64>,
     /// Original offsets of selected matches.  Consumers use these to preserve
     /// byte ranges when preparing the replacement transaction.
@@ -525,7 +525,7 @@ pub fn preview_replace(
             .get(&key)
             .map(|file| (*file).clone())
             .unwrap_or_else(|| file.working_file.clone());
-        if base.text != file.working_file.text {
+        if base.text() != file.working_file.text() {
             return Err(CompareError {
                 path: Some(file.path.clone()),
                 kind: CompareErrorKind::Io,
@@ -549,9 +549,9 @@ pub fn preview_replace(
         let path = native_paths
             .remove(&identity)
             .expect("search path is grouped with its file");
-        let before = base.text.clone();
+        let before = base.content.snapshot();
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.range.start));
-        let mut after = before.clone();
+        let mut after = before.to_string();
         let mut ids = Vec::new();
         let mut ranges = Vec::new();
         let mut edits = Vec::new();
@@ -580,14 +580,14 @@ pub fn preview_replace(
             ranges.push(hit.range.clone());
             edits.push((hit.range.clone(), replacement));
         }
-        if after != before {
+        if after != before.as_ref() {
             ranges.sort_by_key(|range| range.start);
             edits.sort_by_key(|(range, _)| range.start);
             preview.bases.insert(path.clone(), base);
             preview.changes.push(SearchChange {
                 path,
                 before,
-                after,
+                after: after.into(),
                 hit_ids: ids,
                 ranges,
                 edits,
@@ -650,14 +650,17 @@ pub fn apply_preview(
             .map(|(_, file)| file)
             .collect();
         if matching.is_empty() {
-            if base.text != change.before {
+            if base.text() != change.before.as_ref() {
                 return Err(CompareError {
                     path: Some(change.path.clone()),
                     kind: CompareErrorKind::Io,
                     message: "file changed after replace preview; run find again".into(),
                 });
             }
-        } else if matching.iter().any(|file| file.text != change.before) {
+        } else if matching
+            .iter()
+            .any(|file| file.text() != change.before.as_ref())
+        {
             return Err(CompareError {
                 path: Some(change.path.clone()),
                 kind: CompareErrorKind::Io,
@@ -677,7 +680,7 @@ pub fn apply_preview(
         }
         for file in working.values_mut() {
             if file.identity_key() == identity {
-                file.text.clone_from(&change.after);
+                file.content.set_text(change.after.clone());
             }
         }
     }

@@ -42,7 +42,7 @@ fn overlay_compares_staged_text_without_saving_to_disk() {
     fs::write(&right_path, "right\n").unwrap();
     let mut left = load_working_file(Some(left_path.as_path())).unwrap();
     let right = load_working_file(Some(right_path.as_path())).unwrap();
-    left.text = "right\n".into();
+    left.content.set_text("right\n");
     let relative = PathBuf::from("item.txt");
     let results = compare_overlay_files(
         [left_root, right_root],
@@ -67,7 +67,7 @@ fn working_copy_overlay_keeps_a_non_file_peer_as_type_mismatch() {
     fs::create_dir_all(roots[1].join("item")).unwrap();
     fs::write(roots[0].join("item"), "text\n").unwrap();
     let mut left = load_working_file(Some(&roots[0].join("item"))).unwrap();
-    left.text = "edited\n".into();
+    left.content.set_text("edited\n");
     let relative = PathBuf::from("item");
     let states = compare_overlay_files(
         roots,
@@ -89,9 +89,13 @@ fn overlay_cache_ignores_show_only_but_rechecks_after_save() {
     let file = WorkingFile {
         identity: None,
         path: Some(path.clone()),
-        text: "edited\n".into(),
+        content: {
+            let mut content = versus::DocumentText::new("saved\n");
+            content.set_text("edited\n");
+            content
+        },
         encoding: TextEncoding::Utf8 { bom: false },
-        fingerprint: FileFingerprint::Bytes(b"saved\n".to_vec()),
+        fingerprint: FileFingerprint::Bytes(b"saved\n".as_slice().into()),
     };
     let files = [Some(file), None];
     let revisions = [(files[0].as_ref().unwrap().identity_key(), 1)]

@@ -8,6 +8,16 @@ This guide follows text from a working copy through edits and replacement transa
 
 [`src/app/interactive_view.rs`](../../src/app/interactive_view.rs) coordinates the active pair and retains documents across navigation. Its `document.rs` and `history.rs` child modules are the first stops for document lifetime, aliases, canonical identity, and history behavior. Editor projection is display state; it must not silently replace canonical document contents.
 
+Each physical identity maps to one retained document in `TwoWayWorkspace`. Workspace sides select document IDs, so two path aliases see the same edit and history immediately. The view retains native save paths, encodings and exact byte fingerprints alongside those IDs. Search, save and diff workers take immutable text versions. A save completion advances the baseline to the version written, even if typing has already created another version.
+
+Current text, the saved baseline and undo/redo entries share immutable allocations. When either current or saved text changes, equal content reuses the saved allocation. Dirty queries then require one pointer comparison. Editing and checking equality at mutation time can still require work proportional to the document size.
+
+### 32 MiB memory measurement
+
+The ignored `large_document_snapshot_peak_rss` test loads a 32 MiB single-line UTF-8 file and an empty peer, activates the pair, keeps a working-file export alive, replaces one byte, and takes another export. It verifies both versions and queries dirty state. On arm64 macOS with Rust 1.95 and the debug test profile, maximum process RSS fell from **683.75 MiB** at `5927bf45` to **171.69 MiB** with shared document snapshots (74.9% lower). Both runs used the same file, edit and snapshot lifetimes. The measurement includes loading and retained history. It excludes GUI painting, filesystem save and search traversal.
+
+To repeat it on macOS, build with `cargo test --bin versus --locked --offline --no-run`, then pass the printed test executable to `/usr/bin/time -l` with arguments `large_document_snapshot_peak_rss --ignored`. The test harness runs in its own process, so compiler memory is excluded.
+
 ## Editing and transfers
 
 Editor events are handled through the app's interactive view, which applies operations to the core workspace. Inline transfers and accept-all operations should remain undoable workspace transactions. When changing editor presentation, check whether projection/remapping code translates the visible text position back to canonical content and cursor positions; paint-only comparison decoration should not become document data.

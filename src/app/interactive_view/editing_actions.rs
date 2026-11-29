@@ -119,24 +119,22 @@ impl InteractiveView {
         }
         Some(counts)
     }
-    pub(super) fn active_file(&self, side: usize) -> Option<&WorkingFile> {
-        self.side_sources[side]
+    pub(super) fn active_file(&self, side: usize) -> Option<&RetainedFile> {
+        let path = self
+            .paths
             .as_ref()
-            .and_then(|path| self.documents.get(&self.key_for(path)))
-            .map(|retained| &retained.file)
-            .or_else(|| {
-                self.side_files[side]
-                    .as_ref()
-                    .or_else(|| self.files.as_ref().map(|files| &files[side]))
-            })
+            .map(|paths| &paths[side])
+            .or(self.side_sources[side].as_ref())?;
+        let selected = self.workspace.selected(side_of(side))?;
+        self.documents
+            .get(self.aliases.get(path)?)
+            .filter(|entry| entry.id == selected)
     }
     pub(super) fn side_has_file(&self, side: usize) -> bool {
         self.active_file(side).is_some()
     }
     pub(super) fn has_actual_pair(&self) -> bool {
-        self.files.is_some()
-            || (self.side_sources.iter().all(Option::is_some)
-                && self.side_files.iter().all(Option::is_some))
+        self.paths.is_some()
     }
     pub(super) fn transfer(&mut self, source: TwoWaySide, range: Range<usize>) {
         if !self.has_actual_pair() {
@@ -144,21 +142,19 @@ impl InteractiveView {
         }
         let dest = source.other();
         let side = side_index(dest);
-        let at = self.caret[side].min(self.workspace.as_ref().unwrap().line_count(dest));
+        let at = self.caret[side].min(self.workspace.line_count(dest));
         let target = at..at;
         if self.filtered_merge_range_hidden(source, &range) {
             self.error = Some("That transfer crosses hidden unchanged lines. Turn off Show only differences to transfer the full range.".into());
             return;
         }
-        let old_count = self.workspace.as_ref().unwrap().line_count(dest);
-        match self.workspace.as_mut().unwrap().transfer(
-            source,
-            range,
-            target.clone(),
-            TransferPlacement::Insert,
-        ) {
+        let old_count = self.workspace.line_count(dest);
+        match self
+            .workspace
+            .transfer(source, range, target.clone(), TransferPlacement::Insert)
+        {
             Ok(()) => {
-                let new_count = self.workspace.as_ref().unwrap().line_count(dest);
+                let new_count = self.workspace.line_count(dest);
                 let inserted = (new_count as isize - old_count as isize + target.len() as isize)
                     .max(0) as usize;
                 self.caret[side] = target.start + inserted;
@@ -190,16 +186,16 @@ impl InteractiveView {
             return;
         }
         let dest = source.other();
-        let source_count = self.workspace.as_ref().unwrap().line_count(source);
-        let dest_count = self.workspace.as_ref().unwrap().line_count(dest);
-        match self.workspace.as_mut().unwrap().transfer(
+        let source_count = self.workspace.line_count(source);
+        let dest_count = self.workspace.line_count(dest);
+        match self.workspace.transfer(
             source,
             0..source_count,
             0..dest_count,
             TransferPlacement::Replace,
         ) {
             Ok(()) => {
-                let count = self.workspace.as_ref().unwrap().line_count(dest);
+                let count = self.workspace.line_count(dest);
                 let side = side_index(dest);
                 self.caret[side] = count;
                 self.activate_editor(side);
@@ -215,7 +211,7 @@ impl InteractiveView {
         let Some(ctx) = &self.editor_context else {
             return;
         };
-        let Some(workspace) = &self.workspace else {
+        let Some(workspace) = self.workspace.active() else {
             return;
         };
         let updated = workspace.text(side_of(side));
@@ -237,7 +233,7 @@ impl InteractiveView {
         self.presentation.set_full_editor(side, displayed);
     }
     pub(super) fn sync_editor_cursor(&mut self, side: usize) {
-        let (Some(ctx), Some(workspace)) = (&self.editor_context, &self.workspace) else {
+        let (Some(ctx), Some(workspace)) = (&self.editor_context, self.workspace.active()) else {
             return;
         };
         let text = workspace
@@ -280,15 +276,13 @@ impl InteractiveView {
         if self.is_saving() {
             return;
         }
-        self.publish_active();
-        let Some(workspace) = &self.workspace else {
+        let Some(workspace) = self.workspace.active() else {
             return;
         };
         let copies: BTreeMap<_, _> = sides
             .into_iter()
             .filter_map(|side| {
-                let mut file = self.active_file(side)?.clone();
-                file.text = workspace.text(side_of(side)).into();
+                let file = self.active_file(side)?.snapshot(workspace);
                 Some((file.identity_key(), file))
             })
             .collect();
@@ -343,7 +337,7 @@ impl InteractiveView {
             return;
         }
         self.save_preview_pages = [0; 2];
-        if let Some(workspace) = &self.workspace {
+        if let Some(workspace) = self.workspace.active() {
             for &side in &sides {
                 let source = side_of(side);
                 self.save_preview_pages[side] = first_change_page(
@@ -370,7 +364,7 @@ impl InteractiveView {
                     ui.label(path.display().to_string());
                 }
             }
-            if let Some(workspace) = &self.workspace {
+            if let Some(workspace) = self.workspace.active() {
                 for &side in &sides {
                     if !self.side_has_file(side) {
                         continue;

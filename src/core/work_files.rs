@@ -8,7 +8,7 @@ pub use super::lazy_directory::{
     LazyDirectoryEntry, LazyDirectoryItem, LazyDirectorySide, directory_entries_at,
     directory_entries_for_root,
 };
-use super::{CompareError, CompareErrorKind, DEFAULT_TEXT_SIZE_LIMIT};
+use super::{CompareError, CompareErrorKind, DEFAULT_TEXT_SIZE_LIMIT, DocumentText};
 use std::{
     ffi::{OsStr, OsString},
     fs,
@@ -71,7 +71,7 @@ fn key_component(value: &OsStr) -> OsString {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileFingerprint {
     Missing,
-    Bytes(Vec<u8>),
+    Bytes(std::sync::Arc<[u8]>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,7 +80,7 @@ pub struct WorkingFile {
     /// Physical target identity captured by the background loader.  `path`
     /// retains the native spelling selected by the user for saving.
     pub identity: Option<PathBuf>,
-    pub text: String,
+    pub content: DocumentText,
     pub encoding: TextEncoding,
     pub fingerprint: FileFingerprint,
 }
@@ -90,28 +90,17 @@ impl WorkingFile {
         Self {
             path,
             identity: None,
-            text: String::new(),
+            content: DocumentText::new(""),
             encoding: TextEncoding::Utf8 { bom: false },
             fingerprint: FileFingerprint::Missing,
         }
     }
 
     pub fn is_dirty(&self) -> bool {
-        match &self.fingerprint {
-            FileFingerprint::Missing => !self.text.is_empty(),
-            FileFingerprint::Bytes(original) => encode_text(&self.text, self.encoding) != *original,
-        }
+        self.content.is_dirty()
     }
-
-    /// Original decoded content, used to retain dirty state for staged files.
-    pub fn baseline_text(&self) -> Result<String, CompareError> {
-        match &self.fingerprint {
-            FileFingerprint::Missing => Ok(String::new()),
-            FileFingerprint::Bytes(bytes) => {
-                decode_text(self.path.as_deref().unwrap_or(Path::new("")), bytes)
-                    .map(|(text, _)| text)
-            }
-        }
+    pub fn text(&self) -> &str {
+        self.content.text()
     }
 
     pub fn identity_key(&self) -> PathBuf {
@@ -211,9 +200,9 @@ pub fn load_working_file(path: Option<&Path>) -> Result<WorkingFile, CompareErro
     Ok(WorkingFile {
         path: Some(path.to_path_buf()),
         identity: Some(resolve_working_file_identity(path)?),
-        text,
+        content: DocumentText::new(text),
         encoding,
-        fingerprint: FileFingerprint::Bytes(bytes),
+        fingerprint: FileFingerprint::Bytes(bytes.into()),
     })
 }
 
@@ -257,7 +246,7 @@ fn save_working_file_with_rename(
             message: "file changed outside Versus; reload or save to a new destination".into(),
         });
     }
-    let bytes = encode_text(&file.text, file.encoding);
+    let bytes = encode_text(file.text(), file.encoding);
     if let Some(parent) = path.parent() {
         ensure_directory_chain(parent)?;
     }
@@ -279,7 +268,8 @@ fn save_working_file_with_rename(
         rename,
     )?;
     file.identity = Some(resolve_working_file_identity(path)?);
-    file.fingerprint = FileFingerprint::Bytes(bytes);
+    file.content.mark_saved_text(file.content.snapshot());
+    file.fingerprint = FileFingerprint::Bytes(bytes.into());
     Ok(())
 }
 
@@ -298,7 +288,7 @@ fn read_current(path: &Path) -> Result<FileFingerprint, CompareError> {
             message: format!("file exceeds the text limit of {DEFAULT_TEXT_SIZE_LIMIT} bytes"),
         }),
         Ok(_) => fs::read(path)
-            .map(FileFingerprint::Bytes)
+            .map(|bytes| FileFingerprint::Bytes(bytes.into()))
             .map_err(|error| CompareError::io(path, error)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(FileFingerprint::Missing),
         Err(error) => Err(CompareError::io(path, error)),

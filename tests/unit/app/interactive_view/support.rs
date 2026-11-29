@@ -11,7 +11,7 @@ impl InteractiveView {
 
     pub(crate) fn working_text(&self, side: usize) -> Option<&str> {
         self.workspace
-            .as_ref()
+            .active()
             .map(|workspace| workspace.text(side_of(side)))
     }
 
@@ -20,36 +20,31 @@ impl InteractiveView {
     }
 
     pub(crate) fn set_working_text_for_test(&mut self, side: usize, text: &str) {
-        self.workspace
-            .as_mut()
-            .expect("loaded test file has a workspace")
-            .set_text(side_of(side), text);
+        self.workspace.set_text(side_of(side), text);
     }
 
     pub(crate) fn ingest_working_files(&mut self, files: &BTreeMap<PathBuf, WorkingFile>) {
-        self.publish_active();
         for (path, file) in files {
             let key = file.identity_key();
             self.aliases.insert(path.clone(), key.clone());
             self.aliases.insert(key.clone(), key.clone());
             if let Some(retained) = self.documents.get_mut(&key) {
-                if retained.document.text() != file.text {
-                    let mut facade = TwoWayWorkspace::from_documents([
-                        retained.document.clone(),
-                        InteractiveDocument::new(""),
-                    ]);
-                    facade.set_text(TwoWaySide::Left, file.text.clone());
-                    retained.document = facade.document(TwoWaySide::Left).clone();
+                let doc = self.workspace.retained_mut(retained.id);
+                if doc.text() != file.text() {
+                    doc.apply_byte_edits(
+                        HistoryTag::Local(versus::revision()),
+                        vec![(0..doc.text().len(), file.text().into())],
+                    )
+                    .unwrap();
                 }
-                retained.file = file.clone();
+                *retained = RetainedFile::from_snapshot(retained.id, file.clone());
                 if !file.is_dirty() {
-                    retained.document.mark_saved_text(file.text.clone());
+                    doc.mark_saved_text(file.content.snapshot());
                 }
             } else {
-                self.documents.insert(key, retained_file(file.clone()));
+                self.register_file(path.clone(), file.clone());
             }
         }
-        self.refresh_active();
         self.invalidate_diff();
     }
 
@@ -80,23 +75,25 @@ pub(super) fn restore_line_endings(original: &str, edited: &str) -> String {
 
 pub(super) fn view(left: &str, right: &str) -> InteractiveView {
     let paths = [PathBuf::from("left.rs"), PathBuf::from("right.rs")];
-    let files = std::array::from_fn(|side| {
+    let files: [WorkingFile; 2] = std::array::from_fn(|side| {
         let text = if side == 0 { left } else { right };
         WorkingFile {
             identity: None,
             path: Some(paths[side].clone()),
-            text: text.into(),
+            content: versus::DocumentText::new(text),
             encoding: versus::TextEncoding::Utf8 { bom: false },
-            fingerprint: versus::FileFingerprint::Bytes(text.as_bytes().to_vec()),
+            fingerprint: versus::FileFingerprint::Bytes(text.as_bytes().into()),
         }
     });
-    InteractiveView {
-        workspace: Some(TwoWayWorkspace::new(left, right)),
-        files: Some(files),
-        paths: Some(paths),
+    let mut view = InteractiveView {
         editing: true,
         ..Default::default()
+    };
+    for (path, file) in paths.iter().zip(files) {
+        view.register_file(path.clone(), file);
     }
+    view.activate_pair(paths);
+    view
 }
 pub(super) fn readonly_comparison(lines: usize) -> FileComparison {
     FileComparison {
@@ -122,9 +119,9 @@ pub(super) fn partial_view(path: PathBuf, text: &str) -> InteractiveView {
     let file = WorkingFile {
         identity: None,
         path: Some(path.clone()),
-        text: text.into(),
+        content: versus::DocumentText::new(text),
         encoding: versus::TextEncoding::Utf8 { bom: false },
-        fingerprint: versus::FileFingerprint::Bytes(text.as_bytes().to_vec()),
+        fingerprint: versus::FileFingerprint::Bytes(text.as_bytes().into()),
     };
     let mut view = InteractiveView {
         editing: true,
@@ -132,7 +129,6 @@ pub(super) fn partial_view(path: PathBuf, text: &str) -> InteractiveView {
     };
     view.register_file(path.clone(), file.clone());
     view.side_sources[0] = Some(path);
-    view.side_files[0] = Some(file);
     view.activate_side_workspace();
     view
 }
@@ -194,12 +190,12 @@ pub(super) fn preview_for(
     let mut changes = Vec::new();
     for (path, range, replacement) in replacements {
         let file = &bases[&PathBuf::from(path)];
-        let mut after = file.text.clone();
+        let mut after = file.text().to_owned();
         after.replace_range(range.clone(), replacement);
         changes.push(SearchChange {
             path: PathBuf::from(path),
-            before: file.text.clone(),
-            after,
+            before: file.content.snapshot(),
+            after: after.into(),
             hit_ids: vec![changes.len() as u64 + 1],
             ranges: vec![range.clone()],
             edits: vec![(range.clone(), (*replacement).into())],
@@ -220,8 +216,8 @@ pub(super) fn refreshed_preview(
     for (path, text) in updates {
         let path = PathBuf::from(path);
         let base = bases.get_mut(&path).unwrap();
-        base.text = (*text).into();
-        base.fingerprint = versus::FileFingerprint::Bytes(text.as_bytes().to_vec());
+        base.content = versus::DocumentText::new(*text);
+        base.fingerprint = versus::FileFingerprint::Bytes(text.as_bytes().into());
         let start = text.find("match").unwrap();
         let range = start..start + 5;
         let mut after = (*text).to_owned();
@@ -229,7 +225,7 @@ pub(super) fn refreshed_preview(
         changes.push(SearchChange {
             path,
             before: (*text).into(),
-            after,
+            after: after.into(),
             hit_ids: vec![changes.len() as u64 + 1],
             ranges: vec![range.clone()],
             edits: vec![(range, "found".into())],
