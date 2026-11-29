@@ -18,6 +18,7 @@ fn tree_entry(
     let left_exists = !matches!(state, DirectoryEntryState::RightOnly);
     let right_exists = !matches!(state, DirectoryEntryState::LeftOnly);
     versus::DirectoryEntry {
+        right_relative_path: None,
         relative_path: PathBuf::from(path),
         left_exists,
         right_exists,

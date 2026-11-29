@@ -80,6 +80,10 @@ distinct state changes.
 - **DIF-01:** Folder Diff shall recursively align entries by relative path and
   distinguish identical, different, left-only, right-only, type mismatch, and read
   error states. Shared ancestor directories shall aggregate descendant states.
+  Windows shall pair sibling names that differ only in ASCII case. If either side
+  contains multiple spellings of the same ASCII-folded name, that group shall pair
+  by exact spelling. Other platforms shall pair by exact spelling throughout.
+  Each pane shall show its native spelling and indicate paired name case differences.
   Empty folders shall be included; timestamps alone shall not establish equality.
 - **DIF-02:** Folder comparison shall use filesystem metadata and buffered content
   comparison. Symlinks shall be compared as links without recursive traversal.

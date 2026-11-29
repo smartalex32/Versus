@@ -27,6 +27,7 @@ impl Session {
         let (sender, receiver) = mpsc::channel();
         let progress = Arc::new(ComparisonProgress::default());
         let worker_progress = progress.clone();
+        let exact_names = self.merge_mode;
         let ignore_whitespace = self.ignore_whitespace;
         let ignore_line_endings = self.ignore_line_endings;
         crate::diagnostics::info(format!(
@@ -40,6 +41,7 @@ impl Session {
                     &worker_roots[0],
                     &worker_roots[1],
                     &DirectoryCompareOptions {
+                        exact_names,
                         cancellation: Some(worker_cancellation.clone()),
                         ignore_whitespace,
                         ignore_line_endings,
@@ -210,12 +212,18 @@ impl Session {
         type_mismatch: bool,
     ) {
         let Some(roots) = &self.roots else { return };
-        let paths = roots.clone().map(|root| root.join(&relative_path));
+        let node = self
+            .tree
+            .as_ref()
+            .and_then(|tree| tree.node(&relative_path));
+        let paths = std::array::from_fn(|side| {
+            roots[side].join(node.map_or(relative_path.as_path(), |n| n.side_path(side)))
+        });
         let sources = std::array::from_fn(|side| present[side].then(|| paths[side].clone()));
         self.file_view = Some(Self::create_file_view(
             paths,
             sources,
-            true,
+            Some(roots.clone()),
             type_mismatch,
             true,
             self.file_options(),
@@ -225,7 +233,7 @@ impl Session {
     pub(in crate::app) fn create_file_view(
         paths: [PathBuf; 2],
         sources: [Option<PathBuf>; 2],
-        from_folders: bool,
+        folder_roots: Option<[PathBuf; 2]>,
         type_mismatch: bool,
         ready: bool,
         mut options: FileViewOptions,
@@ -238,27 +246,37 @@ impl Session {
         let progress = Arc::new(ComparisonProgress::default());
         options.progress = Some(progress.clone());
         let ignore_line_endings = options.ignore_line_endings;
+        let from_folders = folder_roots.is_some();
         if ready && !type_mismatch {
             std::thread::spawn(move || {
-                let sources = if from_folders {
-                    std::array::from_fn(|side| {
-                        // Only a missing path represents an empty side. Keep other
-                        // inspection failures visible through the guarded loader.
-                        (!std::fs::symlink_metadata(&worker_paths[side])
-                            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound))
-                        .then(|| worker_paths[side].clone())
-                    })
-                } else {
-                    worker_sources
-                };
-                let result =
-                    load_file_comparison_with_options(&sources, &worker_cancellation, &options)
-                        .map(|comparison| {
-                            comparison.map(|comparison| LoadedFile {
-                                comparison,
-                                sources,
-                            })
-                        });
+                let result = (|| {
+                    let mut sources = worker_sources;
+                    if let Some(roots) = folder_roots {
+                        for (side, source) in sources.iter_mut().enumerate() {
+                            let path = &worker_paths[side];
+                            match std::fs::symlink_metadata(path) {
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                                    *source = None
+                                }
+                                Err(e) => return Err(CompareError::io(path, e)),
+                                Ok(_)
+                                    if cfg!(windows)
+                                        && source.is_none()
+                                        && !exact_peer_exists(&roots[side], path)? => {}
+                                Ok(_) => *source = Some(path.clone()),
+                            }
+                        }
+                    }
+                    let comparison = load_file_comparison_with_options(
+                        &sources,
+                        &worker_cancellation,
+                        &options,
+                    )?;
+                    Ok(comparison.map(|comparison| LoadedFile {
+                        comparison,
+                        sources,
+                    }))
+                })();
                 let _ = sender.send(result);
             });
         }
@@ -379,6 +397,32 @@ impl Session {
             progress: None,
         }
     }
+}
+
+// A one-sided collision may resolve to its differently cased sibling on an
+// insensitive volume. On refresh, admit a new peer only at its exact spelling.
+fn exact_peer_exists(root: &std::path::Path, path: &std::path::Path) -> Result<bool, CompareError> {
+    let mut parent = root.to_owned();
+    let relative = path.strip_prefix(root).map_err(|error| CompareError {
+        path: Some(path.to_owned()),
+        kind: versus::CompareErrorKind::InvalidPath,
+        message: error.to_string(),
+    })?;
+    for name in relative.iter() {
+        let entries = std::fs::read_dir(&parent).map_err(|e| CompareError::io(&parent, e))?;
+        let mut found = false;
+        for entry in entries {
+            if entry.map_err(|e| CompareError::io(&parent, e))?.file_name() == name {
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Ok(false);
+        }
+        parent.push(name);
+    }
+    Ok(true)
 }
 
 pub(in crate::app) fn is_file_difference(node: &TreeNode) -> bool {
