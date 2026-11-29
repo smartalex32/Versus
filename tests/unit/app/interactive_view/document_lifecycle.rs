@@ -278,6 +278,42 @@ fn first_save_of_mixed_case_missing_path_keeps_the_pane_saveable() {
 }
 
 #[test]
+fn case_alias_save_rekeys_an_existing_document_without_replacing_its_owner() {
+    let native = PathBuf::from("original.txt");
+    let original = PathBuf::from("physical/Original.txt");
+    let published = PathBuf::from("physical/original.txt");
+    let mut view = InteractiveView::default();
+    let mut file = WorkingFile::empty(Some(native.clone()));
+    file.identity = Some(original.clone());
+    file.content = versus::DocumentText::new("old");
+    file.fingerprint = versus::FileFingerprint::Bytes(b"old".as_slice().into());
+    view.register_file(native.clone(), file.clone());
+    view.open_side(0, Some(native.clone()));
+    let id = view.active_file(0).unwrap().id;
+    view.workspace.set_text(TwoWaySide::Left, "saved");
+    let mut saved = view.export_working_files()[&native].clone();
+    saved.identity = Some(published.clone());
+    saved.fingerprint = versus::FileFingerprint::Bytes(b"saved".as_slice().into());
+    saved.content.mark_saved_text(saved.content.snapshot());
+    assert!(
+        view.update_saved_files(&BTreeMap::from([(native.clone(), saved)]))
+            .is_empty()
+    );
+    view.register_file(PathBuf::from("delayed"), file);
+    assert_eq!(view.active_file(0).unwrap().id, id);
+    assert_eq!(view.documents.len(), 1);
+    assert_eq!(
+        view.export_working_files()[&native].identity_key(),
+        published
+    );
+    assert_eq!(view.working_text(0), Some("saved"));
+    assert!(!view.any_dirty());
+    view.move_history(false);
+    assert_eq!(view.working_text(0), Some("old"));
+    assert!(view.any_dirty());
+}
+
+#[test]
 fn first_save_reports_independently_edited_alias_and_preserves_both_histories() {
     let path = PathBuf::from("New.txt");
     let alias = PathBuf::from("alias.txt");

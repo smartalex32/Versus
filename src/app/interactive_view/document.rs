@@ -319,14 +319,12 @@ impl InteractiveView {
     }
     pub(super) fn register_file(&mut self, path: PathBuf, file: WorkingFile) {
         let key = file.identity_key();
-        // Loaders use retained snapshots. When one finishes across a first
-        // save, its native document may already have a newer identity.
+        // Loaders use retained snapshots. When one finishes across a save,
+        // its native document may already have a newer identity.
         if let Some(native) = &file.path
             && let Some(current) = self.aliases.get(native)
             && let Some(entry) = self.documents.get(current)
             && entry.path.as_ref() == Some(native)
-            && (file.fingerprint == versus::FileFingerprint::Missing
-                || entry.fingerprint == versus::FileFingerprint::Missing)
         {
             self.aliases.insert(path, current.clone());
             return;
@@ -449,11 +447,7 @@ impl InteractiveView {
                 .path
                 .as_ref()
                 .and_then(|native| self.aliases.get(native))
-                .filter(|alias| {
-                    let entry = &self.documents[*alias];
-                    entry.path == saved.path
-                        && entry.fingerprint == versus::FileFingerprint::Missing
-                })
+                .filter(|alias| self.documents[*alias].path == saved.path)
                 .cloned()
                 .unwrap_or_else(|| key.clone());
             let Some(id) = self.documents.get(&previous).map(|entry| entry.id) else {
