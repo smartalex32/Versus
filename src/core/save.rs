@@ -57,4 +57,5 @@ pub(super) fn save_bytes_safely(
         |_| Ok(()),
         rename_vacant,
     )
+    .map(|_| ())
 }

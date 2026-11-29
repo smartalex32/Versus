@@ -78,24 +78,27 @@ impl Drop for Staging {
     }
 }
 
-fn stage_and_publish<E>(
+fn stage_and_publish<T, E>(
     path: &Path,
     bytes: &[u8],
     map_error: impl Fn(io::Error) -> E,
-    publish: impl FnOnce(&Staging) -> Result<(), E>,
-) -> Result<(), E> {
+    publish: impl FnOnce(&Staging) -> Result<T, E>,
+) -> Result<T, E> {
     let stage = Staging::create(path).map_err(&map_error)?;
     let mut file = File::create_new(&stage.output).map_err(&map_error)?;
     let write = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
-    if let Err(error) = write.map_err(map_error).and_then(|()| publish(&stage)) {
-        let _ = fs::remove_file(&stage.output);
-        return Err(error);
-    }
+    let published = match write.map_err(map_error).and_then(|()| publish(&stage)) {
+        Ok(published) => published,
+        Err(error) => {
+            let _ = fs::remove_file(&stage.output);
+            return Err(error);
+        }
+    };
     let parent = stage.directory.parent().unwrap().to_owned();
     drop(stage);
     let _ = File::open(parent).and_then(|dir| dir.sync_all());
-    Ok(())
+    Ok(published)
 }
 
 /// Atomically publish per-user configuration, replacing any previous entry.
@@ -138,7 +141,7 @@ pub(super) fn replace_user_file(
     existing: bool,
     validate: impl FnOnce(&Path) -> Result<(), CompareError>,
     rename: impl Fn(&Path, &Path) -> io::Result<()>,
-) -> Result<(), CompareError> {
+) -> Result<PathBuf, CompareError> {
     let io_error = |e: io::Error| {
         if e.kind() == io::ErrorKind::AlreadyExists {
             CompareError::io(
@@ -152,30 +155,41 @@ pub(super) fn replace_user_file(
             CompareError::io(path, e)
         }
     };
+    let raw_leaf = path
+        .as_os_str()
+        .as_encoded_bytes()
+        .rsplit(|&byte| std::path::is_separator(char::from(byte)))
+        .next();
+    let leaf = path
+        .file_name()
+        .filter(|_| !matches!(raw_leaf, Some(b"" | b"." | b"..")))
+        .ok_or_else(|| {
+            io_error(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "choose a destination ending in a file name",
+            ))
+        })?;
     stage_and_publish(path, bytes, io_error, |stage| {
         // Resolve the parent once. A redirected ancestor alias must not send
         // publication or recovery to a different directory after move-aside.
-        let leaf = path
-            .file_name()
-            .ok_or_else(|| io_error(io::ErrorKind::InvalidInput.into()))?;
         let destination = stage.directory.parent().unwrap().join(leaf);
         let target = destination.as_path();
         let publish = |source: &Path| publish_private(source, target, &rename);
         if !existing {
-            return publish(&stage.output).map_err(io_error);
+            publish(&stage.output).map_err(io_error)?;
+            return Ok(destination);
         }
 
         let original = stage.directory.join("original");
-        let moved = stage
-            .move_aside(target, &original, &rename)
-            .map_err(io_error);
         // A network server can complete a rename even if its reply is lost.
         // If the recovery entry exists, handle the error through rollback.
-        if moved.is_err()
-            && matches!(fs::symlink_metadata(&original), Err(e) if e.kind() == io::ErrorKind::NotFound)
-        {
-            return moved;
-        }
+        let moved = match stage.move_aside(target, &original, &rename) {
+            Err(error) if matches!(fs::symlink_metadata(&original), Err(e) if e.kind() == io::ErrorKind::NotFound) =>
+            {
+                return Err(io_error(error));
+            }
+            result => result.map_err(io_error),
+        };
         let replace = moved.and_then(|()| {
             let permissions = destination_permissions(&original)?.ok_or_else(|| {
                 io_error(io::Error::new(
@@ -205,7 +219,7 @@ pub(super) fn replace_user_file(
             return Err(error);
         }
         let _ = fs::remove_file(original);
-        Ok(())
+        Ok(destination)
     })
 }
 
@@ -242,6 +256,8 @@ fn exclusive_unsupported(error: &io::Error) -> bool {
     matches!(error.kind(), io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput)
         // ENOSYS on the supported x86-64 Linux target.
         || cfg!(target_os = "linux") && error.raw_os_error() == Some(38)
+        // Darwin ENOTSUP does not map to ErrorKind::Unsupported.
+        || cfg!(target_os = "macos") && error.raw_os_error() == Some(45)
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

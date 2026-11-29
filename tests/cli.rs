@@ -230,6 +230,22 @@ fn three_way_merge_keeps_identical_edits_and_reports_conflicts() {
 }
 
 #[test]
+fn three_way_merge_rejects_a_directory_spelling_as_output() {
+    let root = sandbox("output-directory-spelling");
+    fs::write(root.join("input"), "merged\n").unwrap();
+    for output in ["output/", "output/."] {
+        let result = Command::new(env!("CARGO_BIN_EXE_versus"))
+            .current_dir(&root)
+            .args(["--merge", "input", "input", "input", "--output", output])
+            .output()
+            .unwrap();
+        assert_eq!(result.status.code(), Some(2), "{result:?}");
+        assert!(!root.join("output").exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn three_way_merge_refuses_to_replace_output_without_overwrite() {
     let root = sandbox("overwrite");
     let base = root.join("base.txt");

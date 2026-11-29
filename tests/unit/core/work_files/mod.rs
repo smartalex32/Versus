@@ -484,6 +484,29 @@ fn redirecting_an_ancestor_during_publication_keeps_the_validated_identity() {
     fs::remove_dir_all(root).unwrap();
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn repeated_saves_follow_the_spelling_of_the_published_entry() {
+    let root = temp("published-spelling");
+    let original = root.join("Original.txt");
+    let alias = root.join("original.txt");
+    fs::write(&original, "original").unwrap();
+    if !alias.exists() {
+        // Case-sensitive volumes do not expose this alternate spelling.
+        fs::remove_dir_all(root).unwrap();
+        return;
+    }
+    let mut file = load_working_file(Some(&alias)).unwrap();
+    for text in ["first save", "second save"] {
+        file.content.set_text(text);
+        save_working_file(&mut file).unwrap();
+        assert_eq!(file.identity, Some(fs::canonicalize(&alias).unwrap()));
+        assert_eq!(fs::read_to_string(&alias).unwrap(), text);
+        assert!(!file.is_dirty());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
 #[test]
 fn linux_syscall_and_filesystem_unsupported_errors_both_fall_back() {
