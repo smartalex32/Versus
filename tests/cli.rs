@@ -130,6 +130,17 @@ fn assert_merge_bytes(base: &[u8], ours: &[u8], theirs: &[u8], code: i32, expect
 }
 
 #[test]
+fn clean_merge_preserves_crlf_when_all_three_inputs_use_it() {
+    assert_merge_bytes(
+        b"one\r\ntwo\r\nthree\r\n",
+        b"one\r\nOURS\r\nthree\r\n",
+        b"one\r\ntwo\r\nTHEIRS\r\n",
+        0,
+        b"one\r\nOURS\r\nTHEIRS\r\n",
+    );
+}
+
+#[test]
 fn merge_uses_dominant_ending_then_first_observed_on_ties() {
     for (ours, expected) in [
         ("a\nb\r\nc\r\nd", "a\r\nb\r\nc\r\nchanged"),
