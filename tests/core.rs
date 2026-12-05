@@ -168,7 +168,7 @@ fn directory_comparison_reports_states_and_does_not_follow_symlinks() {
 }
 
 #[test]
-fn directory_ignore_options_apply_only_to_bounded_valid_utf8_text() {
+fn directory_ignore_options_apply_only_to_bounded_supported_text() {
     let root = sandbox("directory-ignore-options");
     let left = root.join("left");
     let right = root.join("right");
@@ -183,16 +183,31 @@ fn directory_ignore_options_apply_only_to_bounded_valid_utf8_text() {
     fs::write(left.join("invalid-utf8.txt"), [0xff, b' ']).unwrap();
     fs::write(right.join("invalid-utf8.txt"), [0xff, b'\t']).unwrap();
 
+    let le: Vec<_> = "\u{feff}one two\r\n"
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let be: Vec<_> = "\u{feff}onetwo\n"
+        .encode_utf16()
+        .flat_map(u16::to_be_bytes)
+        .collect();
+    fs::write(left.join("utf16.txt"), le).unwrap();
+    fs::write(right.join("utf16.txt"), be).unwrap();
+    fs::write(left.join("broken.txt"), [0xff, 0xfe, 0x20]).unwrap();
+    fs::write(right.join("broken.txt"), [0xff, 0xfe, 0x09]).unwrap();
+
     let exact = compare_directories(&left, &right, &DirectoryCompareOptions::default()).unwrap();
-    assert_eq!(
-        exact
-            .entries
-            .iter()
-            .find(|entry| entry.relative_path == PathBuf::from("text.txt"))
-            .unwrap()
-            .state,
-        DirectoryEntryState::Different
-    );
+    for name in ["text.txt", "utf16.txt"] {
+        assert_eq!(
+            exact
+                .entries
+                .iter()
+                .find(|entry| entry.relative_path == PathBuf::from(name))
+                .unwrap()
+                .state,
+            DirectoryEntryState::Different
+        );
+    }
     let ignored = compare_directories(
         &left,
         &right,
@@ -205,6 +220,8 @@ fn directory_ignore_options_apply_only_to_bounded_valid_utf8_text() {
     .unwrap();
     for (name, expected) in [
         ("text.txt", DirectoryEntryState::Same),
+        ("utf16.txt", DirectoryEntryState::Same),
+        ("broken.txt", DirectoryEntryState::Different),
         ("real-change.txt", DirectoryEntryState::Different),
         ("binary.bin", DirectoryEntryState::Different),
         ("invalid-utf8.txt", DirectoryEntryState::Different),
@@ -502,5 +519,25 @@ fn safe_save_requires_overwrite_for_dangling_symlink() {
     let target = root.join("dangling");
     symlink(root.join("missing"), &target).unwrap();
     assert!(save_text_safely(&target, "data", &SaveOptions::default()).is_err());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn text_limit_counts_encoded_bytes_including_the_bom() {
+    let root = sandbox("utf16-limit");
+    let file = root.join("utf16");
+    fs::write(&file, [0xff, 0xfe, b'x', 0]).unwrap();
+    for (limit, kind) in [(4, FileDiffKind::Text), (3, FileDiffKind::TooLarge)] {
+        let diff = compare_files(
+            &file,
+            &file,
+            &FileCompareOptions {
+                text_size_limit: limit,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(diff.kind, kind);
+    }
     fs::remove_dir_all(root).unwrap();
 }

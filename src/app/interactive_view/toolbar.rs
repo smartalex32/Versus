@@ -257,7 +257,7 @@ impl InteractiveView {
                         ui,
                         ToolbarIcon::Undo,
                         self.workspace
-                            .as_ref()
+                            .active()
                             .is_some_and(TwoWayWorkspace::can_undo),
                         "Undo",
                     )
@@ -269,7 +269,7 @@ impl InteractiveView {
                         ui,
                         ToolbarIcon::Redo,
                         self.workspace
-                            .as_ref()
+                            .active()
                             .is_some_and(TwoWayWorkspace::can_redo),
                         "Redo",
                     )

@@ -16,18 +16,17 @@ impl InteractiveView {
     ) {
         let palette = Palette::for_context(ui.ctx());
         let source = side_of(side);
-        let current = self.workspace.as_ref().unwrap().text(source).to_owned();
+        let current = self.workspace.document(source).content().snapshot();
         let displayed = current.replace("\r\n", "\n").replace('\r', "\n");
         let displayed_lines: Vec<_> = displayed.lines().collect();
         let font = comparison_font(ui.ctx());
         let row_height = comparison_row_height(ui);
         let font_height = ui.fonts_mut(|fonts| fonts.row_height(&font));
         let text_padding = ((row_height - font_height) / 2.0).max(0.0);
-        let count = self.workspace.as_ref().unwrap().line_count(source);
-        let chunks = self.workspace.as_ref().unwrap().chunks(source);
+        let count = self.workspace.line_count(source);
+        let chunks = self.workspace.chunks(source);
         let navigation_line = self.navigation_lines(ui.ctx())[side];
-        let max_line_number =
-            count.max(self.workspace.as_ref().unwrap().line_count(source.other()));
+        let max_line_number = count.max(self.workspace.line_count(source.other()));
         let (changed, ending_differences) = self.merge_decoration(side).into_parts();
         let gutter_extra = super::file_style::gutter_extra(max_line_number);
         let decorated = self.diff.is_some() || self.presentation.has_pending();
@@ -463,11 +462,10 @@ impl InteractiveView {
             match edit {
                 Ok((range, replacement)) => {
                     let caret_byte = range.start + replacement.len();
-                    if let Err(error) = self.workspace.as_mut().unwrap().edit_bytes(
-                        source,
-                        range.clone(),
-                        replacement,
-                    ) {
+                    if let Err(error) =
+                        self.workspace
+                            .edit_bytes(source, range.clone(), replacement)
+                    {
                         self.error = Some(error.to_string());
                     } else {
                         self.error = None;

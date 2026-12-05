@@ -28,7 +28,7 @@ impl InteractiveView {
             self.readonly_presentation = None;
             return;
         }
-        if self.files.is_none() && !self.side_files.iter().all(Option::is_some) {
+        if !self.has_actual_pair() {
             self.diff_job = None;
             self.diff = None;
             self.presentation.clear();
@@ -43,12 +43,12 @@ impl InteractiveView {
                     return;
                 }
             }
-            let Some(workspace) = &self.workspace else {
+            let Some(workspace) = self.workspace.active() else {
                 return;
             };
             let text = [
-                workspace.text(TwoWaySide::Left).to_owned(),
-                workspace.text(TwoWaySide::Right).to_owned(),
+                workspace.document(TwoWaySide::Left).content().snapshot(),
+                workspace.document(TwoWaySide::Right).content().snapshot(),
             ];
             let preferences = if self.editing {
                 self.merge_options

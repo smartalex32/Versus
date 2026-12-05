@@ -265,7 +265,10 @@ impl VersusApp {
                                     }
                                 }
                                 response.on_hover_ui(|ui| {
-                                    ui.monospace(node.relative_path.display().to_string());
+                                    if node.name_case_differs() {
+                                        ui.label("Name case differs");
+                                    }
+                                    ui.monospace(node.side_path(side).display().to_string());
                                     ui.label(if present {
                                         state_label(&node.state)
                                     } else {
@@ -274,7 +277,7 @@ impl VersusApp {
                                     if let Some(roots) = &self.session.roots {
                                         ui.monospace(
                                             roots[side]
-                                                .join(&node.relative_path)
+                                                .join(node.side_path(side))
                                                 .display()
                                                 .to_string(),
                                         );
@@ -442,7 +445,10 @@ pub(in crate::app) fn paint_row(
     name_painter.text(
         egui::pos2(x + 40.0, y),
         Align2::LEFT_CENTER,
-        node.name.to_string_lossy(),
+        node.side_path(side)
+            .file_name()
+            .unwrap_or(&node.name)
+            .to_string_lossy(),
         comparison_font(ui.ctx()),
         color,
     );

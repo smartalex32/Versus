@@ -2,17 +2,18 @@
 //! compare files: callers load only the file a user opened and save only after
 //! an explicit request.
 
+pub use super::encoding::TextEncoding;
+use super::encoding::{decode_text, encode_text};
 pub use super::lazy_directory::{
     LazyDirectoryEntry, LazyDirectoryItem, LazyDirectorySide, directory_entries_at,
     directory_entries_for_root,
 };
-use super::{CompareError, CompareErrorKind, DEFAULT_TEXT_SIZE_LIMIT};
+use super::{CompareError, CompareErrorKind, DEFAULT_TEXT_SIZE_LIMIT, DocumentText};
 use std::{
     ffi::{OsStr, OsString},
     fs,
-    io::{ErrorKind, Read, Write},
+    io::{ErrorKind, Read},
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// Returns a filesystem-free identity for a working-copy path.  It removes
@@ -67,17 +68,10 @@ fn key_component(value: &OsStr) -> OsString {
     value.to_os_string()
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TextEncoding {
-    Utf8 { bom: bool },
-    Utf16Le,
-    Utf16Be,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FileFingerprint {
     Missing,
-    Bytes(Vec<u8>),
+    Bytes(std::sync::Arc<[u8]>),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -86,7 +80,7 @@ pub struct WorkingFile {
     /// Physical target identity captured by the background loader.  `path`
     /// retains the native spelling selected by the user for saving.
     pub identity: Option<PathBuf>,
-    pub text: String,
+    pub content: DocumentText,
     pub encoding: TextEncoding,
     pub fingerprint: FileFingerprint,
 }
@@ -96,30 +90,17 @@ impl WorkingFile {
         Self {
             path,
             identity: None,
-            text: String::new(),
+            content: DocumentText::new(""),
             encoding: TextEncoding::Utf8 { bom: false },
             fingerprint: FileFingerprint::Missing,
         }
     }
 
     pub fn is_dirty(&self) -> bool {
-        match &self.fingerprint {
-            FileFingerprint::Missing => !self.text.is_empty(),
-            FileFingerprint::Bytes(original) => {
-                encode_text(&self.text, self.encoding).map_or(true, |bytes| &bytes != original)
-            }
-        }
+        self.content.is_dirty()
     }
-
-    /// Original decoded content, used to retain dirty state for staged files.
-    pub fn baseline_text(&self) -> Result<String, CompareError> {
-        match &self.fingerprint {
-            FileFingerprint::Missing => Ok(String::new()),
-            FileFingerprint::Bytes(bytes) => {
-                decode_text(self.path.as_deref().unwrap_or(Path::new("")), bytes)
-                    .map(|(text, _)| text)
-            }
-        }
+    pub fn text(&self) -> &str {
+        self.content.text()
     }
 
     pub fn identity_key(&self) -> PathBuf {
@@ -219,15 +200,22 @@ pub fn load_working_file(path: Option<&Path>) -> Result<WorkingFile, CompareErro
     Ok(WorkingFile {
         path: Some(path.to_path_buf()),
         identity: Some(resolve_working_file_identity(path)?),
-        text,
+        content: DocumentText::new(text),
         encoding,
-        fingerprint: FileFingerprint::Bytes(bytes),
+        fingerprint: FileFingerprint::Bytes(bytes.into()),
     })
 }
 
 /// Saves a working copy only if the original bytes still match the disk file.
 /// This protects a user's external edits without relying on timestamps.
 pub fn save_working_file(file: &mut WorkingFile) -> Result<(), CompareError> {
+    save_working_file_with_rename(file, super::replacement::rename_vacant)
+}
+
+fn save_working_file_with_rename(
+    file: &mut WorkingFile,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> Result<(), CompareError> {
     let path = file.path.as_ref().ok_or_else(|| CompareError {
         path: None,
         kind: CompareErrorKind::InvalidPath,
@@ -258,10 +246,37 @@ pub fn save_working_file(file: &mut WorkingFile) -> Result<(), CompareError> {
             message: "file changed outside Versus; reload or save to a new destination".into(),
         });
     }
-    let bytes = encode_text(&file.text, file.encoding)?;
-    write_bytes_safely(path, &bytes, &file.fingerprint)?;
-    file.fingerprint = FileFingerprint::Bytes(bytes);
-    file.identity = Some(resolve_working_file_identity(path)?);
+    let bytes = encode_text(file.text(), file.encoding);
+    if let Some(parent) = path.parent() {
+        ensure_directory_chain(parent)?;
+    }
+    let published = super::replacement::replace_user_file(
+        path,
+        &bytes,
+        matches!(file.fingerprint, FileFingerprint::Bytes(_)),
+        |original| {
+            if read_current(original)? == file.fingerprint {
+                Ok(())
+            } else {
+                Err(CompareError {
+                    path: Some(path.clone()),
+                    kind: CompareErrorKind::Io,
+                    message: "file changed outside Versus while saving".into(),
+                })
+            }
+        },
+        rename,
+    )?;
+    // Resolve the published path, since replacing an entry can change its
+    // spelling and the user's path can be redirected during publication.
+    file.identity = Some(
+        fs::canonicalize(&published)
+            .ok()
+            .filter(|actual| working_file_key(actual) == working_file_key(&published))
+            .unwrap_or(current_identity),
+    );
+    file.content.mark_saved_text(file.content.snapshot());
+    file.fingerprint = FileFingerprint::Bytes(bytes.into());
     Ok(())
 }
 
@@ -280,165 +295,11 @@ fn read_current(path: &Path) -> Result<FileFingerprint, CompareError> {
             message: format!("file exceeds the text limit of {DEFAULT_TEXT_SIZE_LIMIT} bytes"),
         }),
         Ok(_) => fs::read(path)
-            .map(FileFingerprint::Bytes)
+            .map(|bytes| FileFingerprint::Bytes(bytes.into()))
             .map_err(|error| CompareError::io(path, error)),
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(FileFingerprint::Missing),
         Err(error) => Err(CompareError::io(path, error)),
     }
-}
-
-fn decode_text(path: &Path, bytes: &[u8]) -> Result<(String, TextEncoding), CompareError> {
-    if let Some(body) = bytes.strip_prefix(&[0xff, 0xfe]) {
-        return decode_utf16(path, body, true).map(|text| (text, TextEncoding::Utf16Le));
-    }
-    if let Some(body) = bytes.strip_prefix(&[0xfe, 0xff]) {
-        return decode_utf16(path, body, false).map(|text| (text, TextEncoding::Utf16Be));
-    }
-    let (body, bom) = match bytes.strip_prefix(&[0xef, 0xbb, 0xbf]) {
-        Some(body) => (body, true),
-        None => (bytes, false),
-    };
-    if body.contains(&0) {
-        return Err(CompareError::invalid_text(path));
-    }
-    String::from_utf8(body.to_vec())
-        .map(|text| (text, TextEncoding::Utf8 { bom }))
-        .map_err(|_| CompareError::invalid_text(path))
-}
-
-fn decode_utf16(path: &Path, bytes: &[u8], little: bool) -> Result<String, CompareError> {
-    if bytes.len() % 2 != 0 {
-        return Err(CompareError::invalid_text(path));
-    }
-    let words: Vec<u16> = bytes
-        .chunks_exact(2)
-        .map(|pair| {
-            if little {
-                u16::from_le_bytes([pair[0], pair[1]])
-            } else {
-                u16::from_be_bytes([pair[0], pair[1]])
-            }
-        })
-        .collect();
-    String::from_utf16(&words).map_err(|_| CompareError::invalid_text(path))
-}
-
-fn encode_text(text: &str, encoding: TextEncoding) -> Result<Vec<u8>, CompareError> {
-    let mut bytes = Vec::new();
-    match encoding {
-        TextEncoding::Utf8 { bom } => {
-            if bom {
-                bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
-            }
-            bytes.extend_from_slice(text.as_bytes());
-        }
-        TextEncoding::Utf16Le => {
-            bytes.extend_from_slice(&[0xff, 0xfe]);
-            for word in text.encode_utf16() {
-                bytes.extend_from_slice(&word.to_le_bytes());
-            }
-        }
-        TextEncoding::Utf16Be => {
-            bytes.extend_from_slice(&[0xfe, 0xff]);
-            for word in text.encode_utf16() {
-                bytes.extend_from_slice(&word.to_be_bytes());
-            }
-        }
-    }
-    Ok(bytes)
-}
-
-fn write_bytes_safely(
-    path: &Path,
-    bytes: &[u8],
-    expected: &FileFingerprint,
-) -> Result<(), CompareError> {
-    let parent = path.parent().ok_or_else(|| CompareError {
-        path: Some(path.to_path_buf()),
-        kind: CompareErrorKind::InvalidPath,
-        message: "destination has no parent directory".into(),
-    })?;
-    ensure_directory_chain(parent)?;
-    let stamp = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let temporary = parent.join(format!(".{name}.versus-{stamp}.tmp"));
-    // Reserve a unique directory rather than a backup filename.  That keeps a
-    // concurrent save from replacing somebody else's recovery copy between a
-    // check and rename.
-    let backup_directory = parent.join(format!(".{name}.versus-{stamp}.backup"));
-    let backup = backup_directory.join("original");
-    let result = (|| {
-        fs::create_dir(&backup_directory)
-            .map_err(|error| CompareError::io(&backup_directory, error))?;
-        let mut output = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|error| CompareError::io(&temporary, error))?;
-        output
-            .write_all(bytes)
-            .map_err(|error| CompareError::io(&temporary, error))?;
-        output
-            .sync_all()
-            .map_err(|error| CompareError::io(&temporary, error))?;
-        let existing = matches!(expected, FileFingerprint::Bytes(_));
-        // Check again immediately before moving the old file aside.  After it is
-        // moved we validate the backup bytes before allowing replacement.
-        if read_current(path)? != *expected {
-            return Err(CompareError {
-                path: Some(path.to_path_buf()),
-                kind: CompareErrorKind::Io,
-                message: "file changed outside Versus while saving".into(),
-            });
-        }
-        let permissions = if existing {
-            Some(
-                fs::metadata(path)
-                    .map_err(|error| CompareError::io(path, error))?
-                    .permissions(),
-            )
-        } else {
-            None
-        };
-        if let Some(permissions) = permissions.as_ref() {
-            // Applying the inherited mode before replacement avoids a window
-            // where a replacement has default permissions after the old file
-            // was already removed.
-            fs::set_permissions(&temporary, permissions.clone())
-                .map_err(|error| CompareError::io(&temporary, error))?;
-        }
-        if existing {
-            fs::rename(path, &backup).map_err(|error| CompareError::io(path, error))?;
-            if read_current(&backup)? != *expected {
-                let _ = fs::rename(&backup, path);
-                return Err(CompareError {
-                    path: Some(path.to_path_buf()),
-                    kind: CompareErrorKind::Io,
-                    message: "file changed outside Versus while saving".into(),
-                });
-            }
-        }
-        if let Err(error) = fs::rename(&temporary, path) {
-            if existing {
-                let _ = fs::rename(&backup, path);
-            }
-            return Err(CompareError::io(path, error));
-        }
-        if existing {
-            let _ = fs::remove_file(backup);
-        }
-        let _ = fs::remove_dir(&backup_directory);
-        Ok(())
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(temporary);
-        // Keep a recovery backup if restoration failed.  It is safer to leave
-        // a uniquely named directory than to remove another writer's data.
-    }
-    result
 }
 
 fn ensure_directory_chain(parent: &Path) -> Result<(), CompareError> {

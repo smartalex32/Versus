@@ -243,8 +243,9 @@ apply to both comparison views:
 Selected option icons have a blue outline. Changing an ignore option recomputes
 the comparison in the background; filtering does not reread the sources. Options
 remain selected when starting a new comparison or changing modes. Folder ignore
-options apply to valid UTF-8 text up to 32 MiB; binary, invalid UTF-8, and larger
-files retain byte-for-byte comparison.
+options apply to UTF-8 (with or without a BOM) and BOM-marked UTF-16 LE/BE
+files up to 32 MiB, including the BOM. Folder Diff compares binary, malformed,
+unsupported and larger files byte for byte.
 
 Drag one file or folder from your file explorer into the large view on the left
 or right, below the path bars, to replace that side. Empty panes have persistent
@@ -281,7 +282,7 @@ with its selection, expansion, and scroll position preserved. Enter or Space on 
 focused file also opens it.
 
 Diff file contents load in the background. Missing files show an empty side;
-binary or non-UTF-8 files, files above the 32 MiB text limit, and comparisons
+binary files, malformed or unsupported text, files above the 32 MiB limit, and comparisons
 exceeding the two-second diff processing limit show an explanation. Type mismatches
 do not open folders or symlink targets. Read errors are shown in the file view;
 Back remains available for files opened from a folder comparison. Line endings are
@@ -380,10 +381,14 @@ and path options. These commands open the read-only Diff view.
 
 For a conventional three-way merge, run `--merge` with the common base, ours,
 theirs, and an output path. The command writes a merged text file with conflict
-markers where both sides changed the same base section. Exit status is 0 when no
-conflicts were found, 1 when conflict markers were written, and 2 when parsing,
-reading, or writing failed. Existing output is rejected unless `--overwrite` is
-passed:
+markers where both sides changed the same base section. Output keeps the encoding
+and BOM convention of ours (UTF-8 or BOM-marked UTF-16). All lines, including conflict
+markers, use the most frequent ending in ours. Ties use the first of the tied
+endings to appear. If ours has no line endings, output uses LF.
+
+Exit status is 0 when no conflicts were found, 1 when conflict markers were
+written, and 2 when parsing, reading, or writing failed. Existing output is
+rejected unless `--overwrite` is passed:
 
 ```sh
 versus --merge base.txt ours.txt theirs.txt --output merged.txt

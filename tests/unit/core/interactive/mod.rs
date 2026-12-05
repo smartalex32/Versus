@@ -146,3 +146,32 @@ fn byte_edits_are_atomic_and_require_the_expected_history_tag() {
     ));
     assert_eq!(document.text(), before);
 }
+
+#[test]
+fn history_reuses_text_and_tracks_the_version_actually_saved() {
+    let mut doc = InteractiveDocument::new("disk\r\n");
+    let disk = doc.content().snapshot();
+    let first = HistoryTag::Local(revision());
+    let second = HistoryTag::Local(revision());
+    doc.apply_byte_edits(first, vec![(0..4, "first".into())])
+        .unwrap();
+    let written = doc.content().snapshot();
+    doc.apply_byte_edits(second, vec![(0..5, "later".into())])
+        .unwrap();
+    doc.mark_saved_text(written.clone());
+    assert!(doc.is_dirty());
+    assert!(doc.undo_expected(second));
+    assert!(!doc.is_dirty());
+    assert!(Arc::ptr_eq(&written, &doc.content().snapshot()));
+    assert!(doc.undo_expected(first));
+    assert!(doc.is_dirty());
+    assert!(Arc::ptr_eq(&disk, &doc.content().snapshot()));
+    assert!(doc.redo_expected(first));
+    assert!(!doc.is_dirty());
+    assert!(doc.redo_expected(second));
+    assert!(doc.is_dirty());
+    doc.apply_byte_edits(HistoryTag::Local(revision()), vec![(0..5, "first".into())])
+        .unwrap();
+    assert!(!doc.is_dirty());
+    assert!(Arc::ptr_eq(&written, &doc.content().snapshot()));
+}

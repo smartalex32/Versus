@@ -5,7 +5,6 @@ use super::*;
 enum SaveEvent {
     Saved {
         path: PathBuf,
-        saved_text: String,
         result: Result<WorkingFile, String>,
     },
     Complete,
@@ -35,18 +34,11 @@ impl FolderBrowser {
         let total = files.len();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
-            for (path, mut file, saved_text) in files {
+            for (path, mut file) in files {
                 let result = versus::save_working_file(&mut file)
                     .map(|()| file)
                     .map_err(|error| error.to_string());
-                if sender
-                    .send(SaveEvent::Saved {
-                        path,
-                        saved_text,
-                        result,
-                    })
-                    .is_err()
-                {
+                if sender.send(SaveEvent::Saved { path, result }).is_err() {
                     return;
                 }
             }
@@ -66,11 +58,7 @@ impl FolderBrowser {
         if let Some(job) = &self.save {
             loop {
                 match job.receiver.try_recv() {
-                    Ok(SaveEvent::Saved {
-                        path,
-                        saved_text,
-                        result,
-                    }) => events.push((path, saved_text, result)),
+                    Ok(SaveEvent::Saved { path, result }) => events.push((path, result)),
                     Ok(SaveEvent::Complete) => {
                         complete = true;
                         break;
@@ -87,24 +75,22 @@ impl FolderBrowser {
             return;
         }
 
-        // Fetch the newest editor state before applying save baselines. If the
-        // user typed after the snapshot, keep that text and only advance its
-        // fingerprint to the bytes that were actually written.
-        self.working = view.export_working_files();
+        let mut errors: Vec<_> = self.error.take().into_iter().collect();
         let mut saved_files = BTreeMap::new();
-        for (path, saved_text, result) in events {
+        for (path, result) in events {
             if let Some(job) = &mut self.save {
                 job.completed += 1;
             }
             match result {
                 Ok(saved) => {
-                    saved_files.insert(path.clone(), saved.clone());
-                    retain_saved_snapshot(&mut self.working, path, saved_text, saved);
+                    saved_files.insert(path, saved);
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => errors.push(error),
             }
         }
-        view.update_saved_files(&saved_files);
+        errors.extend(view.update_saved_files(&saved_files));
+        self.error = (!errors.is_empty()).then(|| errors.join("\n"));
+        self.working = view.export_working_files();
         if complete || disconnected {
             self.save = None;
             if disconnected {
@@ -118,7 +104,7 @@ impl FolderBrowser {
 }
 pub(super) fn pending_save_files(
     working: &BTreeMap<PathBuf, WorkingFile>,
-) -> Vec<(PathBuf, WorkingFile, String)> {
+) -> Vec<(PathBuf, WorkingFile)> {
     working
         .iter()
         .filter(|(_, file)| file.is_dirty())
@@ -127,41 +113,10 @@ pub(super) fn pending_save_files(
                 (
                     file.path.clone().unwrap_or_else(|| path.clone()),
                     file.clone(),
-                    file.text.clone(),
                 )
             });
             unique
         })
         .into_values()
         .collect()
-}
-
-/// Applies a completed save without discarding text changed after the worker
-/// snapshot. In that case the completed bytes become the new baseline and the
-/// newer text remains dirty for the next explicit save.
-pub(super) fn retain_saved_snapshot(
-    working: &mut BTreeMap<PathBuf, WorkingFile>,
-    path: PathBuf,
-    saved_text: String,
-    saved: WorkingFile,
-) {
-    let identity = saved.identity_key();
-    let mut matched = false;
-    for current in working
-        .values_mut()
-        .filter(|file| file.identity_key() == identity)
-    {
-        matched = true;
-        if current.text == saved_text {
-            *current = saved.clone();
-        } else {
-            current.path = saved.path.clone();
-            current.identity = saved.identity.clone();
-            current.encoding = saved.encoding;
-            current.fingerprint = saved.fingerprint.clone();
-        }
-    }
-    if !matched {
-        working.insert(path, saved);
-    }
 }

@@ -5,6 +5,7 @@ fn entry(path: &str, kind: DirectoryEntryKind, state: DirectoryEntryState) -> Di
     let left_exists = !matches!(&state, DirectoryEntryState::RightOnly);
     let right_exists = !matches!(&state, DirectoryEntryState::LeftOnly);
     DirectoryEntry {
+        right_relative_path: None,
         relative_path: PathBuf::from(path),
         left_exists,
         right_exists,
@@ -23,6 +24,7 @@ fn type_mismatch(
     right_kind: DirectoryEntryKind,
 ) -> DirectoryEntry {
     DirectoryEntry {
+        right_relative_path: None,
         relative_path: PathBuf::from(path),
         left_exists: true,
         right_exists: true,
@@ -397,6 +399,7 @@ fn root_scan_error_does_not_get_replaced_with_an_empty_folder_size() {
         message: "directory iteration failed".into(),
     };
     let tree = tree(vec![DirectoryEntry {
+        right_relative_path: None,
         relative_path: PathBuf::new(),
         left_exists: true,
         right_exists: false,
@@ -409,4 +412,61 @@ fn root_scan_error_does_not_get_replaced_with_an_empty_folder_size() {
     }]);
     assert_eq!(tree.root().left.size, None);
     assert_eq!(tree.root().right.size, Some(0));
+}
+
+#[test]
+fn filesystem_case_pairing_uses_platform_rule_and_retains_native_paths() {
+    use std::{fs, path::Path};
+    let root = std::env::temp_dir().join(format!("versus-case-tree-{}", std::process::id()));
+    let left = root.join("left");
+    let right = root.join("right");
+    fs::create_dir_all(left.join("Docs")).unwrap();
+    fs::create_dir_all(right.join("docs")).unwrap();
+    fs::write(left.join("Docs/ReadMe"), b"left").unwrap();
+    fs::write(right.join("docs/README"), b"right").unwrap();
+    fs::write(left.join("Docs/Same"), b"same").unwrap();
+    fs::write(right.join("docs/same"), b"same").unwrap();
+    fs::write(right.join("docs/extra"), b"right only").unwrap();
+    for exact_names in [false, true] {
+        let diff = compare_directories(
+            &left,
+            &right,
+            &DirectoryCompareOptions {
+                exact_names,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tree = FolderTree::from_diff(&diff);
+        #[cfg(windows)]
+        if !exact_names {
+            assert_eq!(tree.root().children.len(), 1);
+            let readme = node(tree.root(), "Docs/ReadMe");
+            assert_eq!(readme.state, DirectoryEntryState::Different);
+            assert_eq!(readme.side_path(1), Path::new("docs/README"));
+            assert!(readme.name_case_differs());
+            assert_eq!(
+                node(tree.root(), "Docs/Same").state,
+                DirectoryEntryState::Same
+            );
+            let extra = node(tree.root(), "Docs/extra");
+            assert_eq!(extra.state, DirectoryEntryState::RightOnly);
+            assert_eq!(extra.side_path(1), Path::new("docs/extra"));
+            continue;
+        }
+        assert_eq!(tree.root().children.len(), 2);
+        assert_eq!(
+            node(tree.root(), "Docs").state,
+            DirectoryEntryState::LeftOnly
+        );
+        assert_eq!(
+            node(tree.root(), "docs").state,
+            DirectoryEntryState::RightOnly
+        );
+        assert_eq!(
+            node(tree.root(), "docs/README").side_path(1),
+            Path::new("docs/README")
+        );
+    }
+    fs::remove_dir_all(root).unwrap();
 }

@@ -6,15 +6,13 @@ use super::*;
 fn refreshed_replacement_preserves_earlier_edit_history() {
     let mut view = view("before match\nkept\n", "right\n");
     view.workspace
-        .as_mut()
-        .unwrap()
         .set_text(TwoWaySide::Left, "old match\nkept\n");
     view.invalidate_diff();
     let mut saved = view.export_working_files();
     saved
         .get_mut(&PathBuf::from("left.rs"))
         .unwrap()
-        .fingerprint = versus::FileFingerprint::Bytes(b"old match\nkept\n".to_vec());
+        .fingerprint = versus::FileFingerprint::Bytes(b"old match\nkept\n".as_slice().into());
     view.update_saved_files(&saved);
     let preview = refreshed_preview(&view, &[("left.rs", "new\nold match\nkept\n")]);
     view.apply_search_preview(&preview).unwrap();
@@ -42,8 +40,6 @@ fn refreshed_replacement_rejects_dirty_documents_atomically() {
         ],
     );
     view.workspace
-        .as_mut()
-        .unwrap()
         .set_text(TwoWaySide::Right, "unsaved match\n");
     view.invalidate_diff();
     let before = view.export_working_files();
@@ -72,10 +68,7 @@ fn external_refresh_splice_is_utf8_safe_and_preserves_exact_line_endings() {
 #[test]
 fn folder_batch_and_file_history_undo_and_redo_in_transaction_order() {
     let mut view = view("old-left\n", "old-right\n");
-    view.workspace
-        .as_mut()
-        .unwrap()
-        .set_text(TwoWaySide::Left, "manual-left\n");
+    view.workspace.set_text(TwoWaySide::Left, "manual-left\n");
     view.invalidate_diff();
     let preview = preview_for(
         &view,
@@ -106,10 +99,7 @@ fn later_manual_edits_block_atomic_batch_undo_until_their_undo() {
         &[("left.rs", 0..4, "batch"), ("right.rs", 0..5, "batch")],
     );
     view.apply_search_preview(&preview).unwrap();
-    view.workspace
-        .as_mut()
-        .unwrap()
-        .set_text(TwoWaySide::Right, "newer\n");
+    view.workspace.set_text(TwoWaySide::Right, "newer\n");
     view.invalidate_diff();
     view.selected_side = 0;
     view.move_history(false);
@@ -127,10 +117,7 @@ fn later_manual_edits_block_atomic_batch_undo_until_their_undo() {
 #[test]
 fn alternate_pairing_retains_canonical_file_text_and_undo_without_changing_partner() {
     let mut view = view("left\n", "right\n");
-    view.workspace
-        .as_mut()
-        .unwrap()
-        .set_text(TwoWaySide::Left, "first\n");
+    view.workspace.set_text(TwoWaySide::Left, "first\n");
     view.invalidate_diff();
     let mut extra = BTreeMap::new();
     extra.insert(
@@ -138,17 +125,14 @@ fn alternate_pairing_retains_canonical_file_text_and_undo_without_changing_partn
         WorkingFile {
             identity: None,
             path: Some(PathBuf::from("third.rs")),
-            text: "third\n".into(),
+            content: versus::DocumentText::new("third\n"),
             encoding: versus::TextEncoding::Utf8 { bom: false },
-            fingerprint: versus::FileFingerprint::Bytes(b"third\n".to_vec()),
+            fingerprint: versus::FileFingerprint::Bytes(b"third\n".as_slice().into()),
         },
     );
     view.ingest_working_files(&extra);
     view.open_pair([PathBuf::from("left.rs"), PathBuf::from("third.rs")]);
-    view.workspace
-        .as_mut()
-        .unwrap()
-        .set_text(TwoWaySide::Left, "second\n");
+    view.workspace.set_text(TwoWaySide::Left, "second\n");
     view.invalidate_diff();
     view.open_pair([PathBuf::from("left.rs"), PathBuf::from("right.rs")]);
     assert_eq!(view.working_text(0), Some("second\n"));
@@ -158,7 +142,7 @@ fn alternate_pairing_retains_canonical_file_text_and_undo_without_changing_partn
     assert_eq!(view.working_text(0), Some("first\n"));
     assert_eq!(view.working_text(1), Some("right\n"));
     assert_eq!(
-        view.export_working_files()[&PathBuf::from("left.rs")].text,
+        view.export_working_files()[&PathBuf::from("left.rs")].text(),
         "first\n"
     );
 }
@@ -181,8 +165,6 @@ fn failed_multifile_batch_preflight_changes_no_text_or_history() {
     assert!(!view.can_undo_batch());
     assert!(
         view.workspace
-            .as_ref()
-            .unwrap()
             .document(TwoWaySide::Left)
             .next_undo_tag()
             .is_none()
@@ -198,7 +180,7 @@ fn save_after_batch_then_undo_uses_the_saved_baseline_and_retains_batch_redo() {
     view.apply_search_preview(&preview).unwrap();
     let mut saved = view.export_working_files();
     for file in saved.values_mut() {
-        file.fingerprint = versus::FileFingerprint::Bytes(file.text.as_bytes().to_vec());
+        file.fingerprint = versus::FileFingerprint::Bytes(file.text().as_bytes().into());
     }
     view.update_saved_files(&saved);
     assert!(!view.any_dirty());

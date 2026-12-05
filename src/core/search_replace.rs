@@ -3,8 +3,8 @@
 //! find operation.
 
 use super::{
-    CompareError, CompareErrorKind, WorkingFile, load_working_file, resolve_working_file_identity,
-    working_file_key,
+    CompareError, CompareErrorKind, FileFingerprint, WorkingFile, load_working_file,
+    resolve_working_file_identity, working_file_key,
 };
 use regex::Regex;
 use std::{
@@ -82,6 +82,7 @@ pub struct SearchFileResults {
 pub struct SearchResults {
     pub files: Vec<SearchFileResults>,
     pub skipped_binary: Vec<PathBuf>,
+    pub unreadable: Vec<CompareError>,
     pub cancelled: bool,
 }
 
@@ -102,6 +103,8 @@ pub enum SearchEvent {
     /// A binary, invalid-text, or oversized file that search intentionally did
     /// not inspect.
     Skipped(PathBuf),
+    /// A descendant could not be listed or read.
+    Unreadable(CompareError),
     Complete {
         cancelled: bool,
     },
@@ -136,6 +139,7 @@ pub fn search_roots(
                     .hits
                     .extend(hits),
                 SearchEvent::Skipped(path) => output.skipped_binary.push(path),
+                SearchEvent::Unreadable(error) => output.unreadable.push(error),
                 SearchEvent::Complete { cancelled } => output.cancelled = cancelled,
             }
             true
@@ -256,37 +260,91 @@ where
             emit(SearchEvent::Complete { cancelled: true });
             return Ok(false);
         }
-        for item in fs::read_dir(&directory).map_err(|error| CompareError::io(&directory, error))? {
+        let entries = match fs::read_dir(&directory) {
+            Ok(entries) => entries,
+            Err(error) => {
+                let error = CompareError::io(&directory, error);
+                if directory == root {
+                    return Err(error);
+                }
+                if !emit(SearchEvent::Unreadable(error)) {
+                    return Ok(false);
+                }
+                continue;
+            }
+        };
+        for item in entries {
             if cancelled(cancellation) {
                 emit(SearchEvent::Complete { cancelled: true });
                 return Ok(false);
             }
-            let item = item.map_err(|error| CompareError::io(&directory, error))?;
-            let path = item.path();
-            let metadata =
-                fs::symlink_metadata(&path).map_err(|error| CompareError::io(&path, error))?;
-            if metadata.file_type().is_symlink() {
-                continue;
-            }
-            if metadata.is_dir() {
-                todo.push(path);
-            } else if metadata.is_file() {
-                if !search_file(
-                    &path,
-                    side,
-                    matcher,
-                    next_id,
-                    cancellation,
-                    working_by_key,
-                    working_by_path,
-                    emit,
-                )? {
-                    return Ok(false);
+            let entry = match item {
+                Ok(entry) => entry,
+                Err(error) => {
+                    let error = CompareError::io(&directory, error);
+                    if directory == root {
+                        return Err(error);
+                    }
+                    if !emit(SearchEvent::Unreadable(error)) {
+                        return Ok(false);
+                    }
+                    // A failed iterator can keep returning the same error.
+                    break;
                 }
+            };
+            if !search_entry(
+                entry,
+                &mut todo,
+                side,
+                matcher,
+                next_id,
+                cancellation,
+                working_by_key,
+                working_by_path,
+                emit,
+            ) {
+                return Ok(false);
             }
         }
     }
     Ok(true)
+}
+
+fn search_entry<F>(
+    entry: fs::DirEntry,
+    todo: &mut Vec<PathBuf>,
+    side: usize,
+    matcher: &Regex,
+    next_id: &mut u64,
+    cancellation: Option<&AtomicBool>,
+    working_by_key: &BTreeMap<PathBuf, &WorkingFile>,
+    working_by_path: &BTreeMap<PathBuf, &WorkingFile>,
+    emit: &mut F,
+) -> bool
+where
+    F: FnMut(SearchEvent) -> bool,
+{
+    let result = (|| {
+        let path = entry.path();
+        let metadata =
+            fs::symlink_metadata(&path).map_err(|error| CompareError::io(&path, error))?;
+        if metadata.is_dir() {
+            todo.push(path);
+        } else if metadata.is_file() {
+            return search_file(
+                &path,
+                side,
+                matcher,
+                next_id,
+                cancellation,
+                working_by_key,
+                working_by_path,
+                emit,
+            );
+        }
+        Ok(true)
+    })();
+    result.unwrap_or_else(|error| emit(SearchEvent::Unreadable(error)))
 }
 
 fn search_file<F>(
@@ -315,6 +373,11 @@ where
     }) {
         Some(working) => (*working).clone(),
         None => match load_working_file(Some(path)) {
+            // The editor can open a missing path as an empty working copy.
+            // Find must never match that synthetic empty text.
+            Ok(working) if working.fingerprint == FileFingerprint::Missing => {
+                return Err(CompareError::io(path, std::io::ErrorKind::NotFound.into()));
+            }
             Ok(working) => working,
             Err(error)
                 if error.kind == CompareErrorKind::InvalidText
@@ -325,7 +388,7 @@ where
             Err(error) => return Err(error),
         },
     };
-    let text = &working_file.text;
+    let text = working_file.text();
     let mut hits = Vec::new();
     let mut emitted_file = false;
     let mut line = 1;
@@ -411,8 +474,8 @@ fn sides(scope: SearchScope) -> &'static [usize] {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SearchChange {
     pub path: PathBuf,
-    pub before: String,
-    pub after: String,
+    pub before: std::sync::Arc<str>,
+    pub after: std::sync::Arc<str>,
     pub hit_ids: Vec<u64>,
     /// Original offsets of selected matches.  Consumers use these to preserve
     /// byte ranges when preparing the replacement transaction.
@@ -462,7 +525,7 @@ pub fn preview_replace(
             .get(&key)
             .map(|file| (*file).clone())
             .unwrap_or_else(|| file.working_file.clone());
-        if base.text != file.working_file.text {
+        if base.text() != file.working_file.text() {
             return Err(CompareError {
                 path: Some(file.path.clone()),
                 kind: CompareErrorKind::Io,
@@ -486,9 +549,9 @@ pub fn preview_replace(
         let path = native_paths
             .remove(&identity)
             .expect("search path is grouped with its file");
-        let before = base.text.clone();
+        let before = base.content.snapshot();
         hits.sort_by_key(|hit| std::cmp::Reverse(hit.range.start));
-        let mut after = before.clone();
+        let mut after = before.to_string();
         let mut ids = Vec::new();
         let mut ranges = Vec::new();
         let mut edits = Vec::new();
@@ -517,14 +580,14 @@ pub fn preview_replace(
             ranges.push(hit.range.clone());
             edits.push((hit.range.clone(), replacement));
         }
-        if after != before {
+        if after != before.as_ref() {
             ranges.sort_by_key(|range| range.start);
             edits.sort_by_key(|(range, _)| range.start);
             preview.bases.insert(path.clone(), base);
             preview.changes.push(SearchChange {
                 path,
                 before,
-                after,
+                after: after.into(),
                 hit_ids: ids,
                 ranges,
                 edits,
@@ -587,14 +650,17 @@ pub fn apply_preview(
             .map(|(_, file)| file)
             .collect();
         if matching.is_empty() {
-            if base.text != change.before {
+            if base.text() != change.before.as_ref() {
                 return Err(CompareError {
                     path: Some(change.path.clone()),
                     kind: CompareErrorKind::Io,
                     message: "file changed after replace preview; run find again".into(),
                 });
             }
-        } else if matching.iter().any(|file| file.text != change.before) {
+        } else if matching
+            .iter()
+            .any(|file| file.text() != change.before.as_ref())
+        {
             return Err(CompareError {
                 path: Some(change.path.clone()),
                 kind: CompareErrorKind::Io,
@@ -614,7 +680,7 @@ pub fn apply_preview(
         }
         for file in working.values_mut() {
             if file.identity_key() == identity {
-                file.text.clone_from(&change.after);
+                file.content.set_text(change.after.clone());
             }
         }
     }

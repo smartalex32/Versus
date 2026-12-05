@@ -96,21 +96,21 @@ fn working_files_preserve_crlf_and_utf16_and_refuse_external_overwrite() {
     let crlf = root.join("crlf.txt");
     fs::write(&crlf, b"one\r\ntwo\r\n").unwrap();
     let mut file = load_working_file(Some(&crlf)).unwrap();
-    file.text = "one\r\nthree\r\n".into();
+    file.content.set_text("one\r\nthree\r\n");
     save_working_file(&mut file).unwrap();
     assert_eq!(fs::read(&crlf).unwrap(), b"one\r\nthree\r\n");
 
     let utf16 = root.join("utf16.txt");
     fs::write(&utf16, [0xff, 0xfe, b'a', 0, b'\r', 0, b'\n', 0]).unwrap();
     let mut unicode = load_working_file(Some(&utf16)).unwrap();
-    unicode.text = "β\r\n".into();
+    unicode.content.set_text("β\r\n");
     save_working_file(&mut unicode).unwrap();
     let bytes = fs::read(&utf16).unwrap();
     assert_eq!(&bytes[..2], &[0xff, 0xfe]);
-    assert_eq!(load_working_file(Some(&utf16)).unwrap().text, "β\r\n");
+    assert_eq!(load_working_file(Some(&utf16)).unwrap().text(), "β\r\n");
 
     fs::write(&crlf, b"edited outside\n").unwrap();
-    file.text.push_str("four\r\n");
+    file.content.set_text(format!("{}four\r\n", file.text()));
     assert!(save_working_file(&mut file).is_err());
     assert_eq!(fs::read(&crlf).unwrap(), b"edited outside\n");
     fs::remove_dir_all(root).unwrap();
@@ -132,7 +132,10 @@ fn search_preview_honors_regex_and_plain_literals_and_never_writes_disk() {
     .unwrap();
     let selected: BTreeSet<_> = results.files[0].hits.iter().map(|hit| hit.id).collect();
     let preview = preview_replace(&results, &selected, &plain, "$6", &BTreeMap::new()).unwrap();
-    assert_eq!(preview.changes[0].after, "cost $6\nitem-12\nitem-34\n");
+    assert_eq!(
+        preview.changes[0].after.as_ref(),
+        "cost $6\nitem-12\nitem-34\n"
+    );
 
     let regex = SearchQuery {
         pattern: r"item-(\d+)".into(),
@@ -152,7 +155,7 @@ fn search_preview_honors_regex_and_plain_literals_and_never_writes_disk() {
     let captured = preview_replace(&found, &selected, &regex, "id:$1", &BTreeMap::new()).unwrap();
     let mut working = BTreeMap::new();
     let changes = apply_preview(&mut working, &captured).unwrap();
-    assert_eq!(changes[0].after, "cost $5\nid:12\nid:34\n");
+    assert_eq!(changes[0].after.as_ref(), "cost $5\nid:12\nid:34\n");
     assert_eq!(
         fs::read_to_string(&file).unwrap(),
         "cost $5\nitem-12\nitem-34\n"
@@ -160,8 +163,12 @@ fn search_preview_honors_regex_and_plain_literals_and_never_writes_disk() {
 
     // A caller can atomically undo a batch by applying the preview's captured
     // preimage; all changes remain in memory until an explicit save.
-    working.get_mut(&file).unwrap().text = changes[0].before.clone();
-    assert_eq!(working[&file].text, "cost $5\nitem-12\nitem-34\n");
+    working
+        .get_mut(&file)
+        .unwrap()
+        .content
+        .set_text(changes[0].before.clone());
+    assert_eq!(working[&file].text(), "cost $5\nitem-12\nitem-34\n");
     fs::remove_dir_all(root).unwrap();
 }
 

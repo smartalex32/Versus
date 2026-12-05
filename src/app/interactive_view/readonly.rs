@@ -19,7 +19,7 @@ impl InteractiveView {
             paint_empty_drop_target(ui, rect, side, true);
             return;
         }
-        if self.workspace.is_none() || !self.side_has_file(side) {
+        if self.workspace.active().is_none() || !self.side_has_file(side) {
             let rect = ui.available_rect_before_wrap();
             paint_empty_drop_target(ui, rect, side, true);
             return;

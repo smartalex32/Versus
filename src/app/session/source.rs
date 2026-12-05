@@ -347,7 +347,7 @@ impl Session {
                 self.file_view = Some(Self::create_file_view(
                     paths,
                     sources,
-                    false,
+                    None,
                     false,
                     ready,
                     self.file_options(),

@@ -164,7 +164,7 @@ fn merge_difference_navigation_highlights_and_scrolls_only_corresponding_sides()
                 assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Rect(rect) if rect.fill == Palette::for_context(&ctx).accent.gamma_multiply(0.13))));
                 assert_eq!(view.working_text(0), Some(texts[0].as_str()));
                 assert_eq!(view.working_text(1), Some(texts[1].as_str()));
-                assert!(!view.workspace.as_ref().unwrap().can_undo());
+                assert!(!view.workspace.can_undo());
                 output.drop_without_applying_deltas();
             }
         }
@@ -242,7 +242,7 @@ fn merge_navigation_near_file_end_settles_on_the_click_frame() {
                     }
                     assert_eq!(view.working_text(0), Some(text.as_str()));
                     assert_eq!(view.working_text(1), Some(text.as_str()));
-                    assert!(!view.workspace.as_ref().unwrap().can_undo());
+                    assert!(!view.workspace.can_undo());
                 }
             }
         }

@@ -3,7 +3,8 @@ use super::{
     files_equal_with_ignores_cancellable,
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    ffi::{OsStr, OsString},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -14,12 +15,14 @@ use std::{
 
 #[derive(Clone, Debug)]
 pub struct DirectoryCompareOptions {
+    /// Use exact names even on Windows (Folder Merge uses independent paths).
+    pub exact_names: bool,
     pub buffer_size: usize,
     pub cancellation: Option<Arc<AtomicBool>>,
-    /// Ignore inline Unicode whitespace in valid UTF-8 files at most 32 MiB.
-    /// Binary, invalid UTF-8, and larger files are compared byte-for-byte.
+    /// Ignore inline Unicode whitespace in supported text files at most 32 MiB.
+    /// Binary, undecodable text, and larger files are compared byte-for-byte.
     pub ignore_whitespace: bool,
-    /// Normalize CR, LF, and CRLF (including a final line ending) in valid UTF-8
+    /// Normalize CR, LF, and CRLF (including a final line ending) in supported text
     /// files at most 32 MiB. Other files remain byte-compared.
     pub ignore_line_endings: bool,
     pub progress: Option<Arc<ComparisonProgress>>,
@@ -27,6 +30,7 @@ pub struct DirectoryCompareOptions {
 impl Default for DirectoryCompareOptions {
     fn default() -> Self {
         Self {
+            exact_names: false,
             buffer_size: DEFAULT_BUFFER_SIZE,
             cancellation: None,
             ignore_whitespace: false,
@@ -53,7 +57,10 @@ pub enum DirectoryEntryState {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DirectoryEntry {
+    /// Shared row key, using the left spelling where available.
     pub relative_path: PathBuf,
+    /// Right spelling when different, including the parent of a missing peer.
+    pub right_relative_path: Option<PathBuf>,
     pub left_exists: bool,
     pub right_exists: bool,
     pub left_kind: Option<DirectoryEntryKind>,
@@ -96,29 +103,36 @@ pub fn compare_directories(
         });
     }
     let mut entries = Vec::new();
-    let paths: Vec<PathBuf> = left_entries
-        .keys()
-        .chain(right_entries.keys())
-        .cloned()
-        .collect();
-    let mut unique = std::collections::BTreeSet::new();
-    for relative_path in paths {
-        unique.insert(relative_path);
+    let paths = if cfg!(windows) && !options.exact_names {
+        align_paths([left_entries.keys(), right_entries.keys()], options)
+    } else {
+        left_entries
+            .keys()
+            .chain(right_entries.keys())
+            .map(|p| (p.clone(), None))
+            .collect()
+    };
+    if cancelled(options) {
+        return Ok(DirectoryDiff {
+            entries,
+            cancelled: true,
+        });
     }
     begin_progress(
         options,
         ProgressStage::ComparingFiles,
-        Some(unique.len() as u64),
+        Some(paths.len() as u64),
     );
-    for relative_path in unique {
+    for (relative_path, right_relative_path) in paths {
         if cancelled(options) {
             return Ok(DirectoryDiff {
                 entries,
                 cancelled: true,
             });
         }
+        let right_path = right_relative_path.as_deref().unwrap_or(&relative_path);
         let left_item = left_entries.remove(&relative_path);
-        let right_item = right_entries.remove(&relative_path);
+        let right_item = right_entries.remove(right_path);
         let left_exists = left_item.is_some();
         let right_exists = right_item.is_some();
         let left_kind = left_item
@@ -151,7 +165,7 @@ pub fn compare_directories(
             ) => {
                 let state = match files_equal_with_ignores_cancellable(
                     left.join(&relative_path),
-                    right.join(&relative_path),
+                    right.join(right_path),
                     options.buffer_size,
                     options.ignore_whitespace,
                     options.ignore_line_endings,
@@ -178,7 +192,7 @@ pub fn compare_directories(
             ) => {
                 let state = match (
                     fs::read_link(left.join(&relative_path)),
-                    fs::read_link(right.join(&relative_path)),
+                    fs::read_link(right.join(right_path)),
                 ) {
                     (Ok(a), Ok(b)) if a == b => DirectoryEntryState::Same,
                     (Ok(_), Ok(_)) => DirectoryEntryState::Different,
@@ -186,7 +200,7 @@ pub fn compare_directories(
                         DirectoryEntryState::Error(CompareError::io(left.join(&relative_path), e))
                     }
                     (_, Err(e)) => {
-                        DirectoryEntryState::Error(CompareError::io(right.join(&relative_path), e))
+                        DirectoryEntryState::Error(CompareError::io(right.join(right_path), e))
                     }
                 };
                 (DirectoryEntryKind::Symlink, state)
@@ -196,6 +210,7 @@ pub fn compare_directories(
         };
         entries.push(DirectoryEntry {
             relative_path,
+            right_relative_path,
             left_exists,
             right_exists,
             left_kind,
@@ -214,6 +229,65 @@ pub fn compare_directories(
         cancelled: false,
     })
 }
+
+/// Align immediate siblings before visiting their children. An ambiguous group
+/// falls back as a whole, even if removing an exact pair would leave one candidate.
+fn align_paths<'a>(
+    sides: [impl Iterator<Item = &'a PathBuf>; 2],
+    options: &DirectoryCompareOptions,
+) -> BTreeMap<PathBuf, Option<PathBuf>> {
+    let mut paths = BTreeMap::new();
+    let mut children = [BTreeMap::new(), BTreeMap::new()];
+    for (index, side) in children.iter_mut().zip(sides) {
+        for path in side {
+            if cancelled(options) {
+                return paths;
+            }
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                index.entry(parent).or_insert_with(Vec::new).push(name);
+            } else {
+                // A read_dir iterator error may be recorded at the root itself.
+                paths.insert(path.clone(), None);
+            }
+        }
+    }
+    let mut parents = vec![[PathBuf::new(), PathBuf::new()]];
+    while let Some([left_parent, right_parent]) = parents.pop() {
+        if cancelled(options) {
+            break;
+        }
+        let mut groups = BTreeMap::<OsString, [Vec<&OsStr>; 2]>::new();
+        for (side, parent) in [&left_parent, &right_parent].into_iter().enumerate() {
+            for name in children[side].remove(parent.as_path()).unwrap_or_default() {
+                groups.entry(name.to_ascii_lowercase()).or_default()[side].push(name);
+            }
+        }
+        let mut add = |left: &OsStr, right: &OsStr| {
+            let left_path = left_parent.join(left);
+            let right_path = right_parent.join(right);
+            paths.insert(
+                left_path.clone(),
+                (left_path != right_path).then(|| right_path.clone()),
+            );
+            if children[0].contains_key(left_path.as_path())
+                || children[1].contains_key(right_path.as_path())
+            {
+                parents.push([left_path, right_path]);
+            }
+        };
+        for [left, right] in groups.into_values() {
+            if let ([l], [r]) = (&left[..], &right[..]) {
+                add(l, r);
+            } else {
+                for name in left.into_iter().chain(right).collect::<BTreeSet<_>>() {
+                    add(name, name);
+                }
+            }
+        }
+    }
+    paths
+}
+
 fn validate_directory(path: &Path) -> Result<(), CompareError> {
     let metadata = fs::metadata(path).map_err(|e| CompareError::io(path, e))?;
     if metadata.is_dir() {
@@ -381,3 +455,7 @@ fn advance_progress(options: &DirectoryCompareOptions, amount: u64) {
         progress.advance(amount);
     }
 }
+
+#[cfg(test)]
+#[path = "../../tests/unit/core/directory/mod.rs"]
+mod tests;

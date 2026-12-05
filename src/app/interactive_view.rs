@@ -30,8 +30,11 @@ struct CachedPair {
 }
 #[derive(Clone)]
 struct RetainedFile {
-    file: WorkingFile,
-    document: InteractiveDocument,
+    id: versus::DocumentId,
+    path: Option<PathBuf>,
+    identity: Option<PathBuf>,
+    encoding: versus::TextEncoding,
+    fingerprint: versus::FileFingerprint,
 }
 struct DiffJob {
     receiver: Receiver<Result<Option<FileComparison>, String>>,
@@ -66,8 +69,7 @@ struct ReadonlyPresentation {
 
 #[derive(Default)]
 pub(super) struct InteractiveView {
-    workspace: Option<TwoWayWorkspace>,
-    files: Option<[WorkingFile; 2]>,
+    workspace: TwoWayWorkspace,
     paths: Option<[PathBuf; 2]>,
     cache: BTreeMap<[PathBuf; 2], CachedPair>,
     documents: BTreeMap<PathBuf, RetainedFile>,
@@ -79,7 +81,6 @@ pub(super) struct InteractiveView {
     loaded_paths: Option<[PathBuf; 2]>,
     loading: Option<(Receiver<Result<[WorkingFile; 2], String>>, [PathBuf; 2])>,
     side_sources: [Option<PathBuf>; 2],
-    side_files: [Option<WorkingFile>; 2],
     side_loading: [Option<SideLoad>; 2],
     loaded_sources: Option<[Option<PathBuf>; 2]>,
     diff_job: Option<DiffJob>,
@@ -118,6 +119,7 @@ pub(super) struct InteractiveView {
     from_folders: bool,
     editor_context: Option<egui::Context>,
     pending_save: Option<Vec<usize>>,
+    save_preview_pages: [usize; 2],
     save_all_requested: bool,
     error: Option<String>,
     status: String,
@@ -132,7 +134,7 @@ mod line_rendering;
 mod readonly;
 mod toolbar;
 
-use document::{external_refresh_edit, retained_file};
+use document::external_refresh_edit;
 use line_rendering::{append_code_line, inline_action, transfer_action};
 
 #[cfg(test)]

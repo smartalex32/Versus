@@ -12,26 +12,33 @@ fn save_completion_keeps_newer_edits_dirty_against_the_saved_baseline() {
         WorkingFile {
             identity: None,
             path: Some(path.clone()),
-            text: "edited after save started\n".into(),
+            content: {
+                let mut content = versus::DocumentText::new("original\n");
+                content.set_text("edited after save started\n");
+                content
+            },
             encoding: TextEncoding::Utf8 { bom: false },
-            fingerprint: FileFingerprint::Bytes(b"original\n".to_vec()),
+            fingerprint: FileFingerprint::Bytes(b"original\n".as_slice().into()),
         },
     );
     let saved = WorkingFile {
         identity: None,
         path: Some(path.clone()),
-        text: "snapshot\n".into(),
+        content: versus::DocumentText::new("snapshot\n"),
         encoding: TextEncoding::Utf8 { bom: false },
-        fingerprint: FileFingerprint::Bytes(b"snapshot\n".to_vec()),
+        fingerprint: FileFingerprint::Bytes(b"snapshot\n".as_slice().into()),
     };
 
-    retain_saved_snapshot(&mut working, path.clone(), "snapshot\n".into(), saved);
+    let mut view = InteractiveView::default();
+    view.ingest_working_files(&working);
+    view.update_saved_files(&BTreeMap::from([(path.clone(), saved)]));
+    let working = view.export_working_files();
 
     let current = &working[&path];
-    assert_eq!(current.text, "edited after save started\n");
+    assert_eq!(current.text(), "edited after save started\n");
     assert_eq!(
         current.fingerprint,
-        FileFingerprint::Bytes(b"snapshot\n".to_vec())
+        FileFingerprint::Bytes(b"snapshot\n".as_slice().into())
     );
     assert!(current.is_dirty());
 }
@@ -49,9 +56,13 @@ fn pending_save_deduplicates_path_aliases_by_physical_identity() {
             WorkingFile {
                 identity: Some(identity.clone()),
                 path: Some(path),
-                text: "edited".into(),
+                content: {
+                    let mut content = versus::DocumentText::new("original");
+                    content.set_text("edited");
+                    content
+                },
                 encoding: TextEncoding::Utf8 { bom: false },
-                fingerprint: FileFingerprint::Bytes(b"original".to_vec()),
+                fingerprint: FileFingerprint::Bytes(b"original".as_slice().into()),
             },
         );
     }

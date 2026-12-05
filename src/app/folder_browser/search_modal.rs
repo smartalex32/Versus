@@ -233,6 +233,20 @@ impl FolderBrowser {
                                     });
                                 }
                             });
+                            if let Some(results) = self.search_state.results()
+                                && !results.unreadable.is_empty()
+                            {
+                                egui::CollapsingHeader::new(format!(
+                                    "Skipped unreadable items ({})",
+                                    results.unreadable.len()
+                                ))
+                                .id_salt("folder-search-unreadable")
+                                .show(ui, |ui| {
+                                    for error in &results.unreadable {
+                                        ui.label(error.to_string());
+                                    }
+                                });
+                            }
                             if let Some(error) = &self.error {
                                 ui.colored_label(Palette::for_context(ctx).error, error);
                             }
@@ -392,7 +406,7 @@ impl FolderBrowser {
                                             if search_result_rows::result_row(
                                                 ui,
                                                 hit,
-                                                &file.working_file.text,
+                                                file.working_file.text(),
                                             ) {
                                                 removed.push(hit.id);
                                             }

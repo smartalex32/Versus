@@ -199,6 +199,7 @@ fn folder_navigation_reveals_collapsed_parents_in_both_panes() {
     let mut entries = Vec::new();
     for index in 0..100 {
         entries.push(DirectoryEntry {
+            right_relative_path: None,
             relative_path: format!("a_common_{index:03}").into(),
             left_exists: true,
             right_exists: true,
@@ -219,6 +220,7 @@ fn folder_navigation_reveals_collapsed_parents_in_both_panes() {
         let left_exists = state != DirectoryEntryState::RightOnly;
         let right_exists = state != DirectoryEntryState::LeftOnly;
         entries.push(DirectoryEntry {
+            right_relative_path: None,
             relative_path: path.into(),
             left_exists,
             right_exists,
@@ -298,6 +300,7 @@ fn folder_navigation_is_disabled_when_only_folders_differ() {
     let ctx = egui::Context::default();
     let tree = FolderTree::from_diff(&DirectoryDiff {
         entries: vec![DirectoryEntry {
+            right_relative_path: None,
             relative_path: "empty-left-only".into(),
             left_exists: true,
             right_exists: false,
@@ -524,6 +527,7 @@ fn filter_preserves_folder_anchor_and_nearest_survivor() {
         cancelled: false,
         entries: (0..100)
             .map(|index| DirectoryEntry {
+                right_relative_path: None,
                 relative_path: format!("entry-{index:03}.txt").into(),
                 left_size: Some(1),
                 right_size: Some(1),

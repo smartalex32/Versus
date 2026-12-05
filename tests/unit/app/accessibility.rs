@@ -92,6 +92,7 @@ fn keyboard_tree_navigation_keeps_a_long_list_visible_without_resetting_scroll()
         cancelled: false,
         entries: (0..80)
             .map(|index| DirectoryEntry {
+                right_relative_path: None,
                 relative_path: format!("item-{index:03}.txt").into(),
                 left_size: Some(1),
                 right_size: Some(1),

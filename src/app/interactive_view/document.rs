@@ -2,6 +2,27 @@
 
 use super::*;
 
+impl RetainedFile {
+    pub(super) fn from_snapshot(id: versus::DocumentId, file: WorkingFile) -> Self {
+        Self {
+            id,
+            path: file.path,
+            identity: file.identity,
+            encoding: file.encoding,
+            fingerprint: file.fingerprint,
+        }
+    }
+    pub(super) fn snapshot(&self, workspace: &TwoWayWorkspace) -> WorkingFile {
+        WorkingFile {
+            content: workspace.retained(self.id).content().clone(),
+            path: self.path.clone(),
+            identity: self.identity.clone(),
+            encoding: self.encoding,
+            fingerprint: self.fingerprint.clone(),
+        }
+    }
+}
+
 impl InteractiveView {
     /// Opening files is independent from comparisons. Missing paths create empty,
     /// saveable working copies so one-sided directory entries remain mergeable.
@@ -9,7 +30,6 @@ impl InteractiveView {
         if self.paths.as_ref() == Some(&paths) && self.loading.is_none() {
             return;
         }
-        self.publish_active();
         self.cache_active();
         self.readonly_pending_anchor = None;
         self.invalidate_diff();
@@ -63,21 +83,12 @@ impl InteractiveView {
         if self.side_sources[side] == path {
             return;
         }
-        self.publish_active();
         self.readonly_pending_anchor = None;
         self.invalidate_diff();
-        if let Some(files) = self.files.take() {
-            for (index, file) in files.into_iter().enumerate() {
-                if self.side_sources[index].is_some() {
-                    self.side_files[index] = Some(file);
-                }
-            }
-        }
         self.paths = None;
         self.loading = None;
         self.side_loading[side] = None;
         self.side_sources[side] = path.clone();
-        self.side_files[side] = None;
         self.side_generation[side] = self.side_generation[side].wrapping_add(1);
         self.scroll[side] = 0.0;
         self.pending_navigation_scroll[side] = false;
@@ -89,8 +100,6 @@ impl InteractiveView {
             return;
         };
         if self.aliases.contains_key(&path) && self.documents.contains_key(&self.key_for(&path)) {
-            self.side_files[side] = Some(self.documents[&self.key_for(&path)].file.clone());
-            self.activate_side_workspace();
             self.loaded_sources = Some(self.side_sources.clone());
             return;
         }
@@ -165,7 +174,6 @@ impl InteractiveView {
     }
     pub(in crate::app) fn poll(&mut self, ctx: &egui::Context) {
         self.editor_context = Some(ctx.clone());
-        self.publish_active();
         let loaded = self
             .loading
             .as_ref()
@@ -203,8 +211,7 @@ impl InteractiveView {
             }
             match result {
                 Ok(file) => {
-                    self.register_file(load.path, file.clone());
-                    self.side_files[side] = Some(file);
+                    self.register_file(load.path, file);
                     self.activate_side_workspace();
                     self.loaded_sources = Some(self.side_sources.clone());
                     self.error = None;
@@ -220,13 +227,9 @@ impl InteractiveView {
         self.poll_save(ctx);
     }
     pub(in crate::app) fn any_dirty(&self) -> bool {
-        self.workspace
-            .as_ref()
-            .is_some_and(TwoWayWorkspace::has_unsaved_changes)
-            || self
-                .documents
-                .values()
-                .any(|retained| retained.document.is_dirty())
+        self.documents
+            .values()
+            .any(|entry| self.workspace.retained(entry.id).is_dirty())
     }
     pub(in crate::app) fn take_back_requested(&mut self) -> bool {
         std::mem::take(&mut self.back)
@@ -266,7 +269,7 @@ impl InteractiveView {
     }
     pub(in crate::app) fn is_side_dirty(&self, side: usize) -> bool {
         self.workspace
-            .as_ref()
+            .active()
             .is_some_and(|workspace| workspace.is_dirty(side_of(side)))
     }
     pub(in crate::app) fn can_save_side(&self, side: usize) -> bool {
@@ -283,7 +286,7 @@ impl InteractiveView {
     /// request through its search owner so every retained copy is saved.
     pub(in crate::app) fn has_retained_dirty_documents(&self) -> bool {
         self.documents.iter().any(|(identity, retained)| {
-            retained.document.is_dirty()
+            self.workspace.retained(retained.id).is_dirty()
                 && !self
                     .side_sources
                     .iter()
@@ -316,63 +319,58 @@ impl InteractiveView {
     }
     pub(super) fn register_file(&mut self, path: PathBuf, file: WorkingFile) {
         let key = file.identity_key();
-        self.aliases.insert(path, key.clone());
-        if let Some(original) = &file.path {
-            self.aliases.insert(original.clone(), key.clone());
+        // Loaders use retained snapshots. When one finishes across a save,
+        // its native document may already have a newer identity.
+        if let Some(native) = &file.path
+            && let Some(current) = self.aliases.get(native)
+            && let Some(entry) = self.documents.get(current)
+            && entry.path.as_ref() == Some(native)
+        {
+            self.aliases.insert(path, current.clone());
+            return;
         }
-        self.aliases.insert(key.clone(), key.clone());
-        self.documents
-            .entry(key)
-            .or_insert_with(|| retained_file(file));
+        self.register_aliases(path, &key, &file);
+        self.documents.entry(key).or_insert_with(|| {
+            let document = InteractiveDocument::from_content(file.content.clone());
+            RetainedFile::from_snapshot(self.workspace.retain(document), file)
+        });
+    }
+    pub(super) fn register_aliases(
+        &mut self,
+        path: PathBuf,
+        key: &std::path::Path,
+        file: &WorkingFile,
+    ) {
+        self.aliases.insert(path, key.to_path_buf());
+        if let Some(original) = &file.path {
+            self.aliases.insert(original.clone(), key.to_path_buf());
+        }
+        // A provisional key can be a different file's native spelling in a
+        // case-sensitive Windows directory. Only cache actual paths until save.
+        if file.fingerprint != versus::FileFingerprint::Missing {
+            self.aliases
+                .entry(key.to_path_buf())
+                .or_insert_with(|| key.to_path_buf());
+        }
     }
     pub(in crate::app) fn export_working_files(&self) -> BTreeMap<PathBuf, WorkingFile> {
-        let mut output = BTreeMap::new();
-        for retained in self.documents.values() {
-            let mut file = retained.file.clone();
-            file.text = retained.document.text().into();
-            if let Some(path) = &file.path {
-                output.insert(path.clone(), file);
-            }
-        }
-        if let (Some(paths), Some(files), Some(workspace)) =
-            (&self.paths, &self.files, &self.workspace)
-        {
-            for side in 0..2 {
-                let mut file = files[side].clone();
-                file.text = workspace.text(side_of(side)).into();
-                output.insert(paths[side].clone(), file);
-            }
-        }
-        output
+        self.aliases
+            .iter()
+            .map(|(path, key)| (path.clone(), self.documents[key].snapshot(&self.workspace)))
+            .collect()
     }
     pub(in crate::app) fn folder_revision_signature(&self) -> u64 {
         self.documents
             .values()
-            .map(|retained| retained.document.revision())
-            .chain(self.workspace.iter().flat_map(|workspace| {
-                [
-                    workspace.document(TwoWaySide::Left).revision(),
-                    workspace.document(TwoWaySide::Right).revision(),
-                ]
-            }))
+            .map(|entry| self.workspace.retained(entry.id).revision())
             .max()
             .unwrap_or(0)
     }
     pub(in crate::app) fn folder_document_revisions(&self) -> BTreeMap<PathBuf, u64> {
-        let mut revisions: BTreeMap<_, _> = self
-            .documents
+        self.documents
             .iter()
-            .map(|(identity, retained)| (identity.clone(), retained.document.revision()))
-            .collect();
-        if let (Some(files), Some(workspace)) = (&self.files, &self.workspace) {
-            for side in 0..2 {
-                revisions.insert(
-                    files[side].identity_key(),
-                    workspace.document(side_of(side)).revision(),
-                );
-            }
-        }
-        revisions
+            .map(|(key, entry)| (key.clone(), self.workspace.retained(entry.id).revision()))
+            .collect()
     }
     pub(in crate::app) fn loaded_pair_comparison(
         &self,
@@ -393,106 +391,9 @@ impl InteractiveView {
             )
         })
     }
-    pub(super) fn publish_active(&mut self) {
-        if let Some(workspace) = &self.workspace {
-            for side in 0..2 {
-                let Some(path) = &self.side_sources[side] else {
-                    continue;
-                };
-                let key = self.key_for(path);
-                if let Some(retained) = self.documents.get_mut(&key) {
-                    let document = workspace.document(side_of(side));
-                    if document.revision() > retained.document.revision() {
-                        retained.document = document.clone();
-                    }
-                }
-            }
-        }
-        let (Some(paths), Some(files), Some(workspace)) =
-            (&self.paths, &self.files, &self.workspace)
-        else {
-            return;
-        };
-        for side in 0..2 {
-            let key = files[side].identity_key();
-            self.aliases.insert(paths[side].clone(), key.clone());
-            self.aliases.insert(key.clone(), key.clone());
-            let document = workspace.document(side_of(side));
-            match self.documents.get_mut(&key) {
-                Some(retained) if document.revision() > retained.document.revision() => {
-                    retained.document = document.clone()
-                }
-                None => {
-                    self.documents.insert(
-                        key,
-                        RetainedFile {
-                            file: files[side].clone(),
-                            document: document.clone(),
-                        },
-                    );
-                }
-                _ => {}
-            }
-        }
-        // Aliases use the same canonical state rather than independently saved pair snapshots.
-        let stale = (0..2).any(|side| {
-            self.documents[&self.key_for(&paths[side])]
-                .document
-                .revision()
-                != workspace.document(side_of(side)).revision()
-        });
-        if stale {
-            self.refresh_active();
-        }
-    }
-    pub(super) fn refresh_active(&mut self) {
-        let Some(paths) = &self.paths else {
-            self.refresh_partial_active();
-            return;
-        };
-        if !paths.iter().all(|path| {
-            self.aliases.contains_key(path) && self.documents.contains_key(&self.key_for(path))
-        }) {
-            return;
-        }
-        let documents = std::array::from_fn(|side| {
-            self.documents[&self.key_for(&paths[side])].document.clone()
-        });
-        self.files = Some(std::array::from_fn(|side| {
-            self.documents[&self.key_for(&paths[side])].file.clone()
-        }));
-        self.workspace = Some(TwoWayWorkspace::from_documents(documents));
-        for side in 0..2 {
-            let count = self.workspace.as_ref().unwrap().line_count(side_of(side));
-            self.caret[side] = self.caret[side].min(count);
-        }
-    }
-    pub(super) fn refresh_partial_active(&mut self) {
-        let Some(workspace) = &self.workspace else {
-            return;
-        };
-        let documents = std::array::from_fn(|side| {
-            self.side_sources[side]
-                .as_ref()
-                .and_then(|path| self.documents.get(&self.key_for(path)))
-                .map(|retained| retained.document.clone())
-                .unwrap_or_else(|| workspace.document(side_of(side)).clone())
-        });
-        self.workspace = Some(TwoWayWorkspace::from_documents(documents));
-        for side in 0..2 {
-            let count = self.workspace.as_ref().unwrap().line_count(side_of(side));
-            self.caret[side] = self.caret[side].min(count);
-        }
-    }
     pub(super) fn activate_pair(&mut self, paths: [PathBuf; 2]) {
-        self.paths = Some(paths.clone());
-        self.refresh_active();
-        self.side_sources = [Some(paths[0].clone()), Some(paths[1].clone())];
-        self.side_files = self
-            .files
-            .clone()
-            .map(|files| [Some(files[0].clone()), Some(files[1].clone())])
-            .unwrap_or([None, None]);
+        self.side_sources = paths.clone().map(Some);
+        self.activate_side_workspace();
         if let Some(presentation) = self.cache.get(&paths) {
             self.scroll = presentation.scroll;
             self.caret = presentation.caret;
@@ -513,55 +414,85 @@ impl InteractiveView {
         self.sync_editor_cursor(1);
     }
     pub(super) fn activate_side_workspace(&mut self) {
-        if let ([Some(left_path), Some(right_path)], [Some(left_file), Some(right_file)]) =
-            (&self.side_sources, &self.side_files)
-        {
-            self.paths = Some([left_path.clone(), right_path.clone()]);
-            self.files = Some([left_file.clone(), right_file.clone()]);
-            self.refresh_active();
-            return;
-        }
-        let documents = std::array::from_fn(|side| {
-            self.side_sources[side]
-                .as_ref()
-                .and_then(|path| self.documents.get(&self.key_for(path)))
-                .map(|retained| retained.document.clone())
-                .unwrap_or_else(|| InteractiveDocument::new(""))
+        let sides = self.side_sources.each_ref().map(|path| {
+            path.as_ref().and_then(|path| {
+                self.aliases
+                    .get(path)
+                    .and_then(|key| self.documents.get(key))
+                    .map(|entry| entry.id)
+            })
         });
-        if self.side_sources.iter().any(Option::is_some) {
-            self.paths = None;
-            self.files = None;
-            self.workspace = Some(TwoWayWorkspace::from_documents(documents));
-            for side in 0..2 {
-                let count = self.workspace.as_ref().unwrap().line_count(side_of(side));
-                self.caret[side] = self.caret[side].min(count);
-            }
+        self.workspace.select(sides);
+        self.paths = if sides.iter().all(Option::is_some) {
+            Some(self.side_sources.clone().map(Option::unwrap))
         } else {
-            self.workspace = None;
+            None
+        };
+        self.clamp_carets();
+    }
+    pub(super) fn clamp_carets(&mut self) {
+        for side in 0..2 {
+            self.caret[side] = self.caret[side].min(self.workspace.line_count(side_of(side)));
         }
     }
     /// A completed save advances the baseline, while later edits remain in memory.
-    pub(in crate::app) fn update_saved_files(&mut self, files: &BTreeMap<PathBuf, WorkingFile>) {
-        self.publish_active();
+    pub(in crate::app) fn update_saved_files(
+        &mut self,
+        files: &BTreeMap<PathBuf, WorkingFile>,
+    ) -> Vec<String> {
+        let mut conflicts = Vec::new();
         for (path, saved) in files {
-            let key = self.key_for(path);
-            if let Some(retained) = self.documents.get_mut(&key) {
-                retained.file.fingerprint = saved.fingerprint.clone();
-                retained.file.encoding = saved.encoding;
-                retained.document.mark_saved_text(saved.text.clone());
-            } else {
-                self.documents.insert(key, retained_file(saved.clone()));
+            let key = saved.identity_key();
+            let previous = saved
+                .path
+                .as_ref()
+                .and_then(|native| self.aliases.get(native))
+                .filter(|alias| self.documents[*alias].path == saved.path)
+                .cloned()
+                .unwrap_or_else(|| key.clone());
+            let Some(id) = self.documents.get(&previous).map(|entry| entry.id) else {
+                self.register_file(path.clone(), saved.clone());
+                continue;
+            };
+            self.workspace
+                .retained_mut(id)
+                .mark_saved_text(saved.content.snapshot());
+            if previous == key {
+                self.documents
+                    .insert(key, RetainedFile::from_snapshot(id, saved.clone()));
+                continue;
             }
-            for side in 0..2 {
-                if self.side_sources[side]
-                    .as_ref()
-                    .is_some_and(|source| self.key_for(source) == self.key_for(path))
+            if let Some(other) = self.documents.get(&key) {
+                let doc = self.workspace.retained(other.id);
+                if doc.is_dirty() || doc.next_undo_tag().is_some() || doc.next_redo_tag().is_some()
                 {
-                    self.side_files[side] = Some(saved.clone());
+                    // Keep both independent edit histories accessible. The old
+                    // identity makes another save fail closed on revalidation.
+                    self.documents.get_mut(&previous).unwrap().fingerprint =
+                        saved.fingerprint.clone();
+                    conflicts.push(format!("{} was saved, but another working copy has its own edit history. Copy any pending edits before reopening the workspace.", path.display()));
+                    continue;
+                }
+                // Release the redundant snapshot without shifting stable document IDs.
+                *self.workspace.retained_mut(other.id) = InteractiveDocument::new("");
+            }
+            self.documents.remove(&previous);
+            for retained_key in self
+                .aliases
+                .values_mut()
+                .chain(self.batches.values_mut().flatten())
+            {
+                if *retained_key == previous {
+                    *retained_key = key.clone();
                 }
             }
+            self.aliases.insert(key.clone(), key.clone());
+            self.documents
+                .insert(key, RetainedFile::from_snapshot(id, saved.clone()));
+            self.activate_side_workspace();
+            self.invalidate_diff();
         }
-        self.refresh_active();
+        conflicts
     }
 }
 
@@ -594,11 +525,6 @@ pub(super) fn external_refresh_edit(before: &str, after: &str) -> Option<(Range<
     ))
 }
 
-pub(super) fn retained_file(file: WorkingFile) -> RetainedFile {
-    let mut document = InteractiveDocument::new(file.text.clone());
-    document.mark_saved_text(file.baseline_text().unwrap_or_default());
-    RetainedFile { file, document }
-}
 pub(super) fn file_key(path: &std::path::Path) -> PathBuf {
     versus::working_file_key(path)
 }

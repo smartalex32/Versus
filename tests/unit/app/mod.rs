@@ -48,6 +48,7 @@ fn fixture() -> FolderTree {
         ]
         .into_iter()
         .map(|(path, kind)| DirectoryEntry {
+            right_relative_path: None,
             relative_path: path.into(),
             left_size: Some(0),
             right_size: Some(0),

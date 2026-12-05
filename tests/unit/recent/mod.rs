@@ -1,5 +1,6 @@
 use super::*;
 use std::fs;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 fn test_path(name: &str) -> PathBuf {
     let unique = SystemTime::now()
@@ -56,6 +57,7 @@ fn round_trips_file_folder_and_unicode_paths() {
             paths: [PathBuf::from("left-folder"), PathBuf::from("right-folder")],
         },
     ]);
+    fs::write(&path, b"previous history").unwrap();
     entries.save_to(&path).expect("save history");
     assert_eq!(
         RecentComparisons::load_from(&path).expect("load history"),

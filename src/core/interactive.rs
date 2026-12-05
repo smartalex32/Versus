@@ -92,52 +92,93 @@ impl fmt::Display for TwoWayMergeError {
 }
 impl std::error::Error for TwoWayMergeError {}
 
-#[derive(Clone, Debug)]
-struct Snapshot {
-    text: String,
+/// Immutable text versions. Equal content is interned against the saved
+/// version when either changes, so dirty queries only compare pointers.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DocumentText {
+    current: Arc<str>,
+    saved: Arc<str>,
 }
+impl DocumentText {
+    pub fn new(saved: impl Into<Arc<str>>) -> Self {
+        let saved = saved.into();
+        Self {
+            current: saved.clone(),
+            saved,
+        }
+    }
+    pub fn text(&self) -> &str {
+        &self.current
+    }
+    pub fn snapshot(&self) -> Arc<str> {
+        self.current.clone()
+    }
+    pub fn baseline(&self) -> &str {
+        &self.saved
+    }
+    pub fn is_dirty(&self) -> bool {
+        !Arc::ptr_eq(&self.current, &self.saved)
+    }
+    pub fn set_text(&mut self, text: impl Into<Arc<str>>) {
+        self.current = text.into();
+        self.share_if_clean();
+    }
+    pub fn mark_saved_text(&mut self, saved: Arc<str>) {
+        self.saved = saved;
+        self.share_if_clean();
+    }
+    fn share_if_clean(&mut self) {
+        if !Arc::ptr_eq(&self.current, &self.saved) && self.current == self.saved {
+            self.current = self.saved.clone();
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DocumentHistory {
     tag: HistoryTag,
     timestamp: u64,
-    before: Arc<Snapshot>,
-    after: Arc<Snapshot>,
+    before: Arc<str>,
+    after: Arc<str>,
 }
 
 /// Canonical editable state for one file, including transactional history.
 #[derive(Clone, Debug)]
 pub struct InteractiveDocument {
-    text: String,
-    saved: String,
+    content: DocumentText,
     undo: Vec<DocumentHistory>,
     redo: Vec<DocumentHistory>,
     revision: u64,
 }
 impl InteractiveDocument {
-    pub fn new(text: impl Into<String>) -> Self {
-        let text = text.into();
+    pub fn new(text: impl Into<Arc<str>>) -> Self {
+        Self::from_content(DocumentText::new(text))
+    }
+    pub fn from_content(content: DocumentText) -> Self {
         Self {
-            saved: text.clone(),
-            text,
+            content,
             undo: Vec::new(),
             redo: Vec::new(),
             revision: revision(),
         }
     }
+    pub fn content(&self) -> &DocumentText {
+        &self.content
+    }
     pub fn text(&self) -> &str {
-        &self.text
+        self.content.text()
     }
     pub fn revision(&self) -> u64 {
         self.revision
     }
     pub fn is_dirty(&self) -> bool {
-        self.text != self.saved
+        self.content.is_dirty()
     }
     pub fn baseline(&self) -> &str {
-        &self.saved
+        self.content.baseline()
     }
-    pub fn mark_saved_text(&mut self, saved: impl Into<String>) {
-        self.saved = saved.into();
+    pub fn mark_saved_text(&mut self, saved: impl Into<Arc<str>>) {
+        self.content.mark_saved_text(saved.into());
         self.revision = revision();
     }
     pub fn next_undo_tag(&self) -> Option<HistoryTag> {
@@ -160,7 +201,7 @@ impl InteractiveDocument {
             return false;
         };
         let entry = self.undo.pop().expect("history entry checked");
-        self.text = entry.before.text.clone();
+        self.content.set_text(entry.before.clone());
         self.redo.push(entry);
         self.revision = revision();
         true
@@ -173,7 +214,7 @@ impl InteractiveDocument {
             return false;
         };
         let entry = self.redo.pop().expect("history entry checked");
-        self.text = entry.after.text.clone();
+        self.content.set_text(entry.after.clone());
         self.undo.push(entry);
         self.revision = revision();
         true
@@ -189,9 +230,9 @@ impl InteractiveDocument {
         }
         for (range, _) in &edits {
             if range.start > range.end
-                || range.end > self.text.len()
-                || !self.text.is_char_boundary(range.start)
-                || !self.text.is_char_boundary(range.end)
+                || range.end > self.text().len()
+                || !self.text().is_char_boundary(range.start)
+                || !self.text().is_char_boundary(range.end)
             {
                 return Err(TwoWayMergeError::InvalidByteRange(range.clone()));
             }
@@ -200,87 +241,111 @@ impl InteractiveDocument {
         if edits.windows(2).any(|pair| pair[1].0.end > pair[0].0.start) {
             return Err(TwoWayMergeError::OverlappingDestinationRanges);
         }
-        let before = Snapshot {
-            text: self.text.clone(),
-        };
+        let mut updated = self.text().to_owned();
         for (range, replacement) in edits {
-            self.text.replace_range(range, &replacement);
+            updated.replace_range(range, &replacement);
         }
-        self.push_history(
-            tag,
-            before,
-            Snapshot {
-                text: self.text.clone(),
-            },
-        );
-        self.revision = revision();
+        self.commit(tag, updated);
         Ok(())
     }
-    fn push_history(&mut self, tag: HistoryTag, before: Snapshot, after: Snapshot) {
+    fn commit(&mut self, tag: HistoryTag, updated: String) {
+        let before = self.content.snapshot();
+        self.content.set_text(updated);
+        self.revision = revision();
         self.undo.push(DocumentHistory {
             tag,
-            timestamp: revision(),
-            before: Arc::new(before),
-            after: Arc::new(after),
+            timestamp: self.revision,
+            before,
+            after: self.content.snapshot(),
         });
         self.redo.clear();
         let mut bytes: usize = self
             .undo
             .iter()
-            .map(|entry| entry.before.text.len() + entry.after.text.len())
+            .map(|entry| entry.before.len() + entry.after.len())
             .sum();
         while self.undo.len() > 1 && (self.undo.len() > 256 || bytes > 64 * 1024 * 1024) {
             let oldest = self.undo.remove(0);
-            bytes -= oldest.before.text.len() + oldest.after.text.len();
+            bytes -= oldest.before.len() + oldest.after.len();
         }
     }
 }
 
-/// Two editable working copies. All line ranges are zero-based and half-open.
+/// Stable slot within the workspace that retained the document.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DocumentId(usize);
+
+/// Retained documents with two selectable workspace sides. Both sides may
+/// select the same document. Slots zero and one back unselected sides.
 #[derive(Clone, Debug)]
 pub struct TwoWayWorkspace {
-    documents: [InteractiveDocument; 2],
-    text: [String; 2],
-    saved: [String; 2],
-    pending_before: [Option<Snapshot>; 2],
+    documents: Vec<InteractiveDocument>,
+    sides: [Option<DocumentId>; 2],
 }
-impl TwoWayWorkspace {
-    pub fn new(left: impl Into<String>, right: impl Into<String>) -> Self {
-        let text = [left.into(), right.into()];
+impl Default for TwoWayWorkspace {
+    fn default() -> Self {
         Self {
-            documents: [
-                InteractiveDocument::new(text[0].clone()),
-                InteractiveDocument::new(text[1].clone()),
-            ],
-            saved: text.clone(),
-            text,
-            pending_before: [None, None],
+            documents: vec![InteractiveDocument::new(""), InteractiveDocument::new("")],
+            sides: [None, None],
         }
     }
+}
+impl TwoWayWorkspace {
+    pub fn new(left: impl Into<Arc<str>>, right: impl Into<Arc<str>>) -> Self {
+        Self::from_documents([
+            InteractiveDocument::new(left),
+            InteractiveDocument::new(right),
+        ])
+    }
     pub fn from_documents(documents: [InteractiveDocument; 2]) -> Self {
-        let mut workspace = Self::new(documents[0].text.clone(), documents[1].text.clone());
-        workspace.saved = [documents[0].saved.clone(), documents[1].saved.clone()];
-        workspace.documents = documents;
+        let mut workspace = Self::default();
+        workspace.sides = documents.map(|doc| Some(workspace.retain(doc)));
         workspace
     }
+    pub fn retain(&mut self, doc: InteractiveDocument) -> DocumentId {
+        let id = DocumentId(self.documents.len());
+        self.documents.push(doc);
+        id
+    }
+    pub fn retained(&self, id: DocumentId) -> &InteractiveDocument {
+        &self.documents[id.0]
+    }
+    pub fn retained_mut(&mut self, id: DocumentId) -> &mut InteractiveDocument {
+        &mut self.documents[id.0]
+    }
+    pub fn select(&mut self, sides: [Option<DocumentId>; 2]) {
+        self.sides = sides;
+    }
+    pub fn active(&self) -> Option<&Self> {
+        self.sides.iter().any(Option::is_some).then_some(self)
+    }
+    pub fn selected(&self, side: TwoWaySide) -> Option<DocumentId> {
+        self.sides[side.index()]
+    }
+    fn slot(&self, side: TwoWaySide) -> usize {
+        self.sides[side.index()].map_or(side.index(), |id| id.0)
+    }
     pub fn document(&self, side: TwoWaySide) -> &InteractiveDocument {
-        &self.documents[side.index()]
+        &self.documents[self.slot(side)]
+    }
+    fn document_mut(&mut self, side: TwoWaySide) -> &mut InteractiveDocument {
+        let slot = self.slot(side);
+        &mut self.documents[slot]
     }
     pub fn text(&self, side: TwoWaySide) -> &str {
-        &self.text[side.index()]
+        self.document(side).text()
     }
     pub fn line_count(&self, side: TwoWaySide) -> usize {
         lines(self.text(side)).len()
     }
     pub fn is_dirty(&self, side: TwoWaySide) -> bool {
-        self.text[side.index()] != self.saved[side.index()]
+        self.document(side).is_dirty()
     }
     pub fn has_unsaved_changes(&self) -> bool {
         self.is_dirty(TwoWaySide::Left) || self.is_dirty(TwoWaySide::Right)
     }
-    pub fn mark_saved_text(&mut self, side: TwoWaySide, saved: impl Into<String>) {
-        self.saved[side.index()] = saved.into();
-        self.documents[side.index()].mark_saved_text(self.saved[side.index()].clone());
+    pub fn mark_saved_text(&mut self, side: TwoWaySide, saved: impl Into<Arc<str>>) {
+        self.document_mut(side).mark_saved_text(saved);
     }
     pub fn chunks(&self, side: TwoWaySide) -> Vec<InteractiveChunk> {
         detect_chunks(self.text(side))
@@ -290,9 +355,8 @@ impl TwoWayWorkspace {
         if self.text(side) == replacement {
             return;
         }
-        self.snapshot(side);
-        self.text[side.index()] = replacement;
-        self.finish(side);
+        self.document_mut(side)
+            .commit(HistoryTag::Local(revision()), replacement);
     }
     pub fn edit_bytes(
         &mut self,
@@ -300,10 +364,8 @@ impl TwoWayWorkspace {
         range: Range<usize>,
         replacement: String,
     ) -> Result<(), TwoWayMergeError> {
-        self.documents[side.index()]
-            .apply_byte_edits(HistoryTag::Local(revision()), vec![(range, replacement)])?;
-        self.project_documents();
-        Ok(())
+        self.document_mut(side)
+            .apply_byte_edits(HistoryTag::Local(revision()), vec![(range, replacement)])
     }
     pub fn transfer(
         &mut self,
@@ -327,9 +389,10 @@ impl TwoWayWorkspace {
                 destination_range.start,
             );
         }
-        self.snapshot(destination);
-        self.replace_lines(destination, destination_range, replacement);
-        self.finish(destination);
+        let mut updated = self.text(destination).to_owned();
+        Self::replace_lines(&mut updated, destination_range, replacement);
+        self.document_mut(destination)
+            .commit(HistoryTag::Local(revision()), updated);
         Ok(())
     }
     pub fn transfer_batch(
@@ -341,7 +404,7 @@ impl TwoWayWorkspace {
             return Ok(());
         };
         let destination = source.other();
-        let destination_text = self.text(destination).to_owned();
+        let destination_text = self.document(destination).content.snapshot();
         let mut prepared: Vec<_> = transfers
             .into_iter()
             .map(|(source_range, destination_range, placement)| {
@@ -364,7 +427,7 @@ impl TwoWayWorkspace {
                 .then_with(|| right.1.end.cmp(&left.1.end))
                 .then_with(|| right.0.start.cmp(&left.0.start))
         });
-        self.snapshot(destination);
+        let mut updated = self.text(destination).to_owned();
         let mut index = 0;
         while index < prepared.len() {
             let (_, target, placement, _) = &prepared[index];
@@ -382,18 +445,19 @@ impl TwoWayWorkspace {
                     .rev()
                     .map(|entry| entry.3.as_str())
                     .collect::<String>();
-                self.replace_lines(
-                    destination,
+                Self::replace_lines(
+                    &mut updated,
                     target.clone(),
                     separated_insertion(&joined, &destination_text, target.start),
                 );
                 index = end;
             } else {
-                self.replace_lines(destination, target.clone(), prepared[index].3.clone());
+                Self::replace_lines(&mut updated, target.clone(), prepared[index].3.clone());
                 index += 1;
             }
         }
-        self.finish(destination);
+        self.document_mut(destination)
+            .commit(HistoryTag::Local(revision()), updated);
         Ok(())
     }
     pub fn transfer_chunk(
@@ -421,41 +485,47 @@ impl TwoWayWorkspace {
         let Some(tag) = self.next_undo_tag() else {
             return false;
         };
-        let changed = self.documents[self.side_for_tag(tag, false).index()].undo_expected(tag);
-        if changed {
-            self.project_documents();
-        }
-        changed
+        self.document_mut(self.side_for_tag(tag, false))
+            .undo_expected(tag)
     }
     pub fn redo(&mut self) -> bool {
         let Some(tag) = self.next_redo_tag() else {
             return false;
         };
-        let changed = self.documents[self.side_for_tag(tag, true).index()].redo_expected(tag);
-        if changed {
-            self.project_documents();
-        }
-        changed
+        self.document_mut(self.side_for_tag(tag, true))
+            .redo_expected(tag)
     }
     pub fn next_undo_tag(&self) -> Option<HistoryTag> {
         match (
-            self.documents[0].undo_timestamp(),
-            self.documents[1].undo_timestamp(),
+            self.document(TwoWaySide::Left).undo_timestamp(),
+            self.document(TwoWaySide::Right).undo_timestamp(),
         ) {
-            (Some(left), Some(right)) => self.documents[usize::from(right > left)].next_undo_tag(),
-            (Some(_), None) => self.documents[0].next_undo_tag(),
-            (None, Some(_)) => self.documents[1].next_undo_tag(),
+            (Some(left), Some(right)) => self
+                .document(if right > left {
+                    TwoWaySide::Right
+                } else {
+                    TwoWaySide::Left
+                })
+                .next_undo_tag(),
+            (Some(_), None) => self.document(TwoWaySide::Left).next_undo_tag(),
+            (None, Some(_)) => self.document(TwoWaySide::Right).next_undo_tag(),
             (None, None) => None,
         }
     }
     pub fn next_redo_tag(&self) -> Option<HistoryTag> {
         match (
-            self.documents[0].redo_timestamp(),
-            self.documents[1].redo_timestamp(),
+            self.document(TwoWaySide::Left).redo_timestamp(),
+            self.document(TwoWaySide::Right).redo_timestamp(),
         ) {
-            (Some(left), Some(right)) => self.documents[usize::from(right < left)].next_redo_tag(),
-            (Some(_), None) => self.documents[0].next_redo_tag(),
-            (None, Some(_)) => self.documents[1].next_redo_tag(),
+            (Some(left), Some(right)) => self
+                .document(if right < left {
+                    TwoWaySide::Right
+                } else {
+                    TwoWaySide::Left
+                })
+                .next_redo_tag(),
+            (Some(_), None) => self.document(TwoWaySide::Left).next_redo_tag(),
+            (None, Some(_)) => self.document(TwoWaySide::Right).next_redo_tag(),
             (None, None) => None,
         }
     }
@@ -488,43 +558,17 @@ impl TwoWayWorkspace {
         }
         Ok(lines(self.text(source))[source_range.clone()].concat())
     }
-    fn replace_lines(&mut self, side: TwoWaySide, range: Range<usize>, replacement: String) {
-        let segments = lines(self.text(side));
+    fn replace_lines(text: &mut String, range: Range<usize>, replacement: String) {
+        let segments = lines(text);
         let start = byte_at_line(&segments, range.start);
         let end = byte_at_line(&segments, range.end);
-        self.text[side.index()].replace_range(start..end, &replacement);
-    }
-    fn snapshot(&mut self, side: TwoWaySide) {
-        self.pending_before[side.index()] = Some(Snapshot {
-            text: self.documents[side.index()].text.clone(),
-        });
-    }
-    fn finish(&mut self, side: TwoWaySide) {
-        let Some(before) = self.pending_before[side.index()].take() else {
-            return;
-        };
-        let document = &mut self.documents[side.index()];
-        document.text = self.text[side.index()].clone();
-        document.push_history(
-            HistoryTag::Local(revision()),
-            before,
-            Snapshot {
-                text: document.text.clone(),
-            },
-        );
-        document.revision = revision();
-    }
-    fn project_documents(&mut self) {
-        for (index, document) in self.documents.iter().enumerate() {
-            self.text[index] = document.text.clone();
-            self.saved[index] = document.saved.clone();
-        }
+        text.replace_range(start..end, &replacement);
     }
     fn side_for_tag(&self, tag: HistoryTag, redo: bool) -> TwoWaySide {
         if (if redo {
-            self.documents[1].next_redo_tag()
+            self.document(TwoWaySide::Right).next_redo_tag()
         } else {
-            self.documents[1].next_undo_tag()
+            self.document(TwoWaySide::Right).next_undo_tag()
         }) == Some(tag)
         {
             TwoWaySide::Right

@@ -263,7 +263,11 @@ fn merge_and_diff_toggles_keep_working_copies_and_mode_specific_preferences() {
         .as_ref()
         .unwrap()
         .export_working_files();
-    edited.get_mut(&right).unwrap().text = "edited without alignment\n".into();
+    edited
+        .get_mut(&right)
+        .unwrap()
+        .content
+        .set_text("edited without alignment\n");
     app.session
         .interactive
         .as_mut()
@@ -399,7 +403,8 @@ fn file_merge_to_diff_has_one_header_refresh_and_the_same_row_styles_as_new_file
         equal
             .get_mut(&sources.path("right/other.txt"))
             .unwrap()
-            .text = "left one\n".into();
+            .content
+            .set_text("left one\n");
         app.session
             .interactive
             .as_mut()
@@ -439,7 +444,11 @@ fn transitioned_file_diff_refresh_compares_unsaved_text_and_merge_history_surviv
         .as_ref()
         .unwrap()
         .export_working_files();
-    working.get_mut(&right).unwrap().text = "unsaved working text\n".into();
+    working
+        .get_mut(&right)
+        .unwrap()
+        .content
+        .set_text("unsaved working text\n");
     app.session
         .interactive
         .as_mut()

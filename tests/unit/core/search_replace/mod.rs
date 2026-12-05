@@ -40,7 +40,7 @@ fn regex_preview_is_grouped_and_staged_without_saving() {
     let preview = preview_replace(&results, &selected, &query, "b$1", &copies).unwrap();
     let mut copies = BTreeMap::new();
     let changes = apply_preview(&mut copies, &preview).unwrap();
-    assert_eq!(changes[0].after, "b1\nb2\n");
+    assert_eq!(changes[0].after.as_ref(), "b1\nb2\n");
     assert_eq!(fs::read_to_string(&file).unwrap(), "a1\na2\n");
     let _ = fs::remove_dir_all(root);
 }
@@ -98,13 +98,101 @@ fn stale_multifile_preview_does_not_partially_mutate_working_copies() {
     let preview = preview_replace(&results, &selected, &query, "done", &BTreeMap::new()).unwrap();
     let mut working = BTreeMap::new();
     let mut stale = load_working_file(Some(second.as_path())).unwrap();
-    stale.text = "changed after preview".into();
+    stale.content.set_text("changed after preview");
     working.insert(second.clone(), stale);
     assert!(apply_preview(&mut working, &preview).is_err());
     assert!(!working.contains_key(&first));
-    assert_eq!(working[&second].text, "changed after preview");
+    assert_eq!(working[&second].text(), "changed after preview");
     let _ = fs::remove_dir_all(root);
 }
+#[cfg(unix)]
+#[test]
+fn unreadable_subdirectory_is_reported_but_an_unreadable_root_fails() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = temp("unreadable-directory");
+    let denied = root.join("denied");
+    fs::create_dir(&denied).unwrap();
+    fs::write(denied.join("hidden"), "needle").unwrap();
+    let readable = root.join("readable");
+    fs::write(&readable, "needle").unwrap();
+    let permissions = fs::metadata(&denied).unwrap().permissions();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0)).unwrap();
+    if fs::read_dir(&denied).is_ok() {
+        // Privileged test processes can bypass mode 000.
+        fs::set_permissions(&denied, permissions).unwrap();
+        fs::remove_dir_all(root).unwrap();
+        return;
+    }
+    let find = |dir: &Path| {
+        search_roots(
+            &[Some(dir.to_owned()), None],
+            SearchScope::Left,
+            &SearchQuery::plain("needle"),
+            None,
+            &BTreeMap::new(),
+        )
+    };
+    let results = find(&root);
+    let root_error = find(&denied);
+    fs::set_permissions(&denied, permissions).unwrap();
+    fs::remove_dir_all(root).unwrap();
+    let results = results.unwrap();
+    assert!(!results.cancelled);
+    assert_eq!(results.files.len(), 1);
+    assert_eq!(results.files[0].path, readable);
+    assert_eq!(results.files[0].hits.len(), 1);
+    assert_eq!(results.unreadable.len(), 1);
+    assert_eq!(results.unreadable[0].path.as_ref(), Some(&denied));
+    assert_eq!(root_error.unwrap_err().path, Some(denied));
+}
+
+#[test]
+fn deleted_listed_file_reports_a_skip_and_continues() {
+    let root = temp("deleted-entry");
+    let path = root.join("removed");
+    fs::write(&path, "needle").unwrap();
+    let entry = fs::read_dir(&root).unwrap().next().unwrap().unwrap();
+    fs::remove_file(&path).unwrap();
+    let mut events = Vec::new();
+    assert!(search_entry(
+        entry,
+        &mut Vec::new(),
+        0,
+        &Regex::new("^$").unwrap(),
+        &mut 1,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut |event| {
+            events.push(event);
+            true
+        },
+    ));
+    assert!(
+        matches!(events.as_slice(), [SearchEvent::Unreadable(error)] if error.path.as_ref() == Some(&path))
+    );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_file_that_disappears_before_loading_cannot_match_as_empty_text() {
+    let root = temp("missing-before-load");
+    let path = root.join("removed");
+    let error = search_file(
+        &path,
+        0,
+        &Regex::new("^$").unwrap(),
+        &mut 1,
+        None,
+        &BTreeMap::new(),
+        &BTreeMap::new(),
+        &mut |event| panic!("unexpected search event: {event:?}"),
+    )
+    .unwrap_err();
+    assert_eq!(error.path.as_ref(), Some(&path));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn streaming_emits_matching_files_before_a_later_root_fails() {
     let root = temp("streaming-early-result");
@@ -274,7 +362,7 @@ fn streaming_preserves_side_specific_unique_ids_and_dirty_overrides() {
     let file = root.join("same.txt");
     fs::write(&file, "disk needle").unwrap();
     let mut dirty = load_working_file(Some(file.as_path())).unwrap();
-    dirty.text = "working needle".into();
+    dirty.content.set_text("working needle");
     // An external atomic replacement can give the new on-disk file a
     // different resolved identity. Keep unsaved text selected by its
     // native path rather than silently searching the replacement.
@@ -304,7 +392,7 @@ fn streaming_preserves_side_specific_unique_ids_and_dirty_overrides() {
         .collect();
     assert_eq!(files.len(), 2);
     assert_eq!((files[0].side, files[1].side), (0, 1));
-    assert_eq!(files[0].working_file.text, "working needle");
+    assert_eq!(files[0].working_file.text(), "working needle");
     assert_ne!(files[0].hits[0].id, files[1].hits[0].id);
     assert!(matches!(
         events.last(),
@@ -329,7 +417,7 @@ fn clean_override_is_reloaded_from_disk_for_a_fresh_search() {
         &overrides,
     )
     .unwrap();
-    assert_eq!(results.files[0].working_file.text, "new needle");
+    assert_eq!(results.files[0].working_file.text(), "new needle");
     let _ = fs::remove_dir_all(root);
 }
 #[test]
@@ -350,13 +438,13 @@ fn preview_only_validates_files_with_selected_replacement_targets() {
     )
     .unwrap();
     let mut dirty = load_working_file(Some(&paths[1])).unwrap();
-    dirty.text = "new unsaved text".into();
+    dirty.content.set_text("new unsaved text");
     let overrides = BTreeMap::from([(paths[1].clone(), dirty)]);
     let left = BTreeSet::from([results.files[0].hits[0].id]);
     let preview = preview_replace(&results, &left, &query, "changed", &overrides).unwrap();
     assert_eq!(preview.changes.len(), 1);
     assert_eq!(preview.changes[0].path, paths[0]);
-    assert_eq!(preview.changes[0].after, "changed");
+    assert_eq!(preview.changes[0].after.as_ref(), "changed");
     let right = BTreeSet::from([results.files[1].hits[0].id]);
     assert!(preview_replace(&results, &right, &query, "changed", &overrides).is_err());
     assert_eq!(fs::read_to_string(&paths[0]).unwrap(), "match");
@@ -384,8 +472,8 @@ fn preview_uses_fresh_search_snapshot_instead_of_a_clean_editor_cache() {
     .unwrap();
     let selected = results.files[0].hits.iter().map(|hit| hit.id).collect();
     let preview = preview_replace(&results, &selected, &query, "done", &overrides).unwrap();
-    assert_eq!(preview.changes[0].before, "new needle");
-    assert_eq!(preview.changes[0].after, "new done");
+    assert_eq!(preview.changes[0].before.as_ref(), "new needle");
+    assert_eq!(preview.changes[0].after.as_ref(), "new done");
     assert_eq!(
         preview.bases.get(&file),
         Some(&results.files[0].working_file)
@@ -426,7 +514,7 @@ fn aliased_roots_share_unsaved_copy_and_coalesce_selected_matches() {
     };
     let mut copies = BTreeMap::new();
     let mut working = load_working_file(Some(file.as_path())).unwrap();
-    working.text = "a b".into();
+    working.content.set_text("a b");
     copies.insert(file.clone(), working);
     let results = search_roots(
         &[Some(root.clone()), Some(alias)],
@@ -450,9 +538,9 @@ fn aliased_roots_share_unsaved_copy_and_coalesce_selected_matches() {
         .collect();
     let preview = preview_replace(&results, &selected, &query, "x", &copies).unwrap();
     assert_eq!(preview.changes.len(), 1);
-    assert_eq!(preview.changes[0].after, "x x");
+    assert_eq!(preview.changes[0].after.as_ref(), "x x");
     apply_preview(&mut copies, &preview).unwrap();
-    assert_eq!(copies[&file].text, "x x");
+    assert_eq!(copies[&file].text(), "x x");
     let _ = fs::remove_dir_all(root);
 }
 #[cfg(unix)]

@@ -8,6 +8,35 @@ use crate::app::visuals::icons::{ToolbarIcon, captioned_icon_button};
 use crate::app::visuals::status::StatusIcon;
 use crate::app::visuals::theme::Palette;
 
+// Fixed byte offsets allow direct access even for a file with no newlines.
+pub(super) const PREVIEW_PAGE_BYTES: usize = 1024;
+
+pub(super) fn preview_page_range(text: &str, page: usize) -> Range<usize> {
+    let offset = page.saturating_mul(PREVIEW_PAGE_BYTES);
+    let start = text.ceil_char_boundary(offset);
+    let end = text.ceil_char_boundary(offset.saturating_add(PREVIEW_PAGE_BYTES));
+    start..end
+}
+
+fn first_change_page(loaded: &str, pending: &str) -> usize {
+    let shared = loaded.len().min(pending.len());
+    // Compare whole pages so a long equal prefix is checked in bulk once.
+    let different = loaded.as_bytes()[..shared]
+        .chunks(PREVIEW_PAGE_BYTES)
+        .zip(pending.as_bytes()[..shared].chunks(PREVIEW_PAGE_BYTES))
+        .enumerate()
+        .find(|(_, (left, right))| left != right);
+    let byte_offset = match different {
+        Some((page, (left, right))) => {
+            let within_page = left.iter().zip(right).take_while(|(a, b)| a == b).count();
+            loaded.floor_char_boundary(page * PREVIEW_PAGE_BYTES + within_page)
+        }
+        None if loaded.len() != pending.len() => shared,
+        None => 0,
+    };
+    byte_offset / PREVIEW_PAGE_BYTES
+}
+
 impl InteractiveView {
     pub(super) fn footer(&mut self, ui: &mut egui::Ui) -> Rect {
         let icons = self.footer_legend_icons();
@@ -90,24 +119,22 @@ impl InteractiveView {
         }
         Some(counts)
     }
-    pub(super) fn active_file(&self, side: usize) -> Option<&WorkingFile> {
-        self.side_sources[side]
+    pub(super) fn active_file(&self, side: usize) -> Option<&RetainedFile> {
+        let path = self
+            .paths
             .as_ref()
-            .and_then(|path| self.documents.get(&self.key_for(path)))
-            .map(|retained| &retained.file)
-            .or_else(|| {
-                self.side_files[side]
-                    .as_ref()
-                    .or_else(|| self.files.as_ref().map(|files| &files[side]))
-            })
+            .map(|paths| &paths[side])
+            .or(self.side_sources[side].as_ref())?;
+        let selected = self.workspace.selected(side_of(side))?;
+        self.documents
+            .get(self.aliases.get(path)?)
+            .filter(|entry| entry.id == selected)
     }
     pub(super) fn side_has_file(&self, side: usize) -> bool {
         self.active_file(side).is_some()
     }
     pub(super) fn has_actual_pair(&self) -> bool {
-        self.files.is_some()
-            || (self.side_sources.iter().all(Option::is_some)
-                && self.side_files.iter().all(Option::is_some))
+        self.paths.is_some()
     }
     pub(super) fn transfer(&mut self, source: TwoWaySide, range: Range<usize>) {
         if !self.has_actual_pair() {
@@ -115,21 +142,19 @@ impl InteractiveView {
         }
         let dest = source.other();
         let side = side_index(dest);
-        let at = self.caret[side].min(self.workspace.as_ref().unwrap().line_count(dest));
+        let at = self.caret[side].min(self.workspace.line_count(dest));
         let target = at..at;
         if self.filtered_merge_range_hidden(source, &range) {
             self.error = Some("That transfer crosses hidden unchanged lines. Turn off Show only differences to transfer the full range.".into());
             return;
         }
-        let old_count = self.workspace.as_ref().unwrap().line_count(dest);
-        match self.workspace.as_mut().unwrap().transfer(
-            source,
-            range,
-            target.clone(),
-            TransferPlacement::Insert,
-        ) {
+        let old_count = self.workspace.line_count(dest);
+        match self
+            .workspace
+            .transfer(source, range, target.clone(), TransferPlacement::Insert)
+        {
             Ok(()) => {
-                let new_count = self.workspace.as_ref().unwrap().line_count(dest);
+                let new_count = self.workspace.line_count(dest);
                 let inserted = (new_count as isize - old_count as isize + target.len() as isize)
                     .max(0) as usize;
                 self.caret[side] = target.start + inserted;
@@ -161,16 +186,16 @@ impl InteractiveView {
             return;
         }
         let dest = source.other();
-        let source_count = self.workspace.as_ref().unwrap().line_count(source);
-        let dest_count = self.workspace.as_ref().unwrap().line_count(dest);
-        match self.workspace.as_mut().unwrap().transfer(
+        let source_count = self.workspace.line_count(source);
+        let dest_count = self.workspace.line_count(dest);
+        match self.workspace.transfer(
             source,
             0..source_count,
             0..dest_count,
             TransferPlacement::Replace,
         ) {
             Ok(()) => {
-                let count = self.workspace.as_ref().unwrap().line_count(dest);
+                let count = self.workspace.line_count(dest);
                 let side = side_index(dest);
                 self.caret[side] = count;
                 self.activate_editor(side);
@@ -186,7 +211,7 @@ impl InteractiveView {
         let Some(ctx) = &self.editor_context else {
             return;
         };
-        let Some(workspace) = &self.workspace else {
+        let Some(workspace) = self.workspace.active() else {
             return;
         };
         let updated = workspace.text(side_of(side));
@@ -208,7 +233,7 @@ impl InteractiveView {
         self.presentation.set_full_editor(side, displayed);
     }
     pub(super) fn sync_editor_cursor(&mut self, side: usize) {
-        let (Some(ctx), Some(workspace)) = (&self.editor_context, &self.workspace) else {
+        let (Some(ctx), Some(workspace)) = (&self.editor_context, self.workspace.active()) else {
             return;
         };
         let text = workspace
@@ -251,15 +276,13 @@ impl InteractiveView {
         if self.is_saving() {
             return;
         }
-        self.publish_active();
-        let Some(workspace) = &self.workspace else {
+        let Some(workspace) = self.workspace.active() else {
             return;
         };
         let copies: BTreeMap<_, _> = sides
             .into_iter()
             .filter_map(|side| {
-                let mut file = self.active_file(side)?.clone();
-                file.text = workspace.text(side_of(side)).into();
+                let file = self.active_file(side)?.snapshot(workspace);
                 Some((file.identity_key(), file))
             })
             .collect();
@@ -301,7 +324,7 @@ impl InteractiveView {
                     Err(error) => errors.push(error),
                 }
             }
-            self.update_saved_files(&saved);
+            errors.extend(self.update_saved_files(&saved));
             self.status = format!("Saved {} working copies.", saved.len());
             self.error = (!errors.is_empty()).then(|| errors.join("\n"));
         }
@@ -312,6 +335,16 @@ impl InteractiveView {
     pub(super) fn request_save(&mut self, sides: Vec<usize>) {
         if self.is_saving() {
             return;
+        }
+        self.save_preview_pages = [0; 2];
+        if let Some(workspace) = self.workspace.active() {
+            for &side in &sides {
+                let source = side_of(side);
+                self.save_preview_pages[side] = first_change_page(
+                    workspace.document(source).baseline(),
+                    workspace.text(source),
+                );
+            }
         }
         self.pending_save = Some(sides);
     }
@@ -331,15 +364,26 @@ impl InteractiveView {
                     ui.label(path.display().to_string());
                 }
             }
-            if let Some(workspace)=&self.workspace{
-                egui::ScrollArea::vertical().max_height(300.0).show(ui,|ui|{for side in &sides{
-                    ui.label(if *side==0{"Left working copy"}else{"Right working copy"});
-                    if let Some(file) = self.active_file(*side) {
-                        ui.columns(2,|cols|{cols[0].label("Loaded file");cols[0].label(RichText::new(file.baseline_text().unwrap_or_default()).monospace());cols[1].label("Pending content");cols[1].label(RichText::new(workspace.text(side_of(*side))).monospace());});
+            if let Some(workspace) = self.workspace.active() {
+                for &side in &sides {
+                    if !self.side_has_file(side) {
+                        continue;
                     }
-                }});
+                    let source = side_of(side);
+                    show_preview_page(
+                        ui,
+                        side,
+                        workspace.document(source).baseline(),
+                        workspace.text(source),
+                        &mut self.save_preview_pages[side],
+                        300.0 / sides.len() as f32,
+                    );
+                }
             }
-            ui.horizontal(|ui| { cancel = ui.button("Cancel").clicked(); confirm = ui.button("Save").clicked(); });
+            ui.horizontal(|ui| {
+                cancel = ui.button("Cancel").clicked();
+                confirm = ui.button("Save").clicked();
+            });
         });
         if cancel {
             self.pending_save = None;
@@ -375,4 +419,66 @@ impl InteractiveView {
             self.request_save(vec![self.selected_side])
         }
     }
+}
+
+fn show_preview_page(
+    ui: &mut egui::Ui,
+    side: usize,
+    loaded: &str,
+    pending: &str,
+    current_page: &mut usize,
+    max_height: f32,
+) {
+    ui.label(if side == 0 {
+        "Left working copy"
+    } else {
+        "Right working copy"
+    });
+    let last_character = |text: &str| text.floor_char_boundary(text.len().saturating_sub(1));
+    let pages = last_character(loaded).max(last_character(pending)) / PREVIEW_PAGE_BYTES + 1;
+    let mut page = (*current_page + 1).min(pages);
+    if pages > 1 {
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(page > 1, egui::Button::new("Previous"))
+                .clicked()
+            {
+                page -= 1;
+            }
+            let label = ui.label("Page");
+            ui.add(egui::DragValue::new(&mut page).range(1..=pages))
+                .labelled_by(label.id);
+            ui.label(format!("of {pages}"));
+            if ui
+                .add_enabled(page < pages, egui::Button::new("Next"))
+                .clicked()
+            {
+                page += 1;
+            }
+        });
+    }
+    let mut scroll = egui::ScrollArea::vertical()
+        .id_salt(("save-preview", side))
+        .max_height(max_height);
+    if *current_page != page - 1 {
+        scroll = scroll.vertical_scroll_offset(0.0);
+    }
+    *current_page = page - 1;
+    scroll.show(ui, |ui| {
+        ui.columns(2, |columns| {
+            for (column, (title, text)) in columns
+                .iter_mut()
+                .zip([("Loaded file", loaded), ("Pending content", pending)])
+            {
+                column.label(title);
+                let range = preview_page_range(text, *current_page);
+                if range.is_empty() {
+                    column.label(format!("End of content ({} bytes)", text.len()));
+                } else {
+                    column.label(format!("Bytes {}–{}", range.start + 1, range.end));
+                    column.add(egui::Label::new(RichText::new(&text[range]).monospace()).wrap());
+                }
+            }
+        });
+    });
 }
