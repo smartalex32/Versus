@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::app::visuals::status::state_color;
-use crate::app::visuals::theme::{Palette, comparison_font, comparison_row_height};
+use crate::app::visuals::theme::{
+    Palette, comparison_font, comparison_row_height, pane_scroll_style,
+};
 
 impl InteractiveView {
     pub(super) fn editor(
@@ -102,8 +104,13 @@ impl InteractiveView {
             self.scroll[side] = self.scroll[side].min((content_height - text_height).max(0.0));
         }
         let mut pending_transfer = None;
+        ui.spacing_mut().scroll = pane_scroll_style();
         let output = egui::ScrollArea::vertical()
             .id_salt(("two-way-scroll", self.side_generation[side], side))
+            // Keep text layout stable when overflow changes during editing or navigation.
+            .scroll_bar_visibility(
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeededWithReservedSpace,
+            )
             .auto_shrink([false, false])
             .max_height(text_height)
             .vertical_scroll_offset(self.scroll[side])
@@ -231,6 +238,15 @@ impl InteractiveView {
                             );
                         }
                         ui.fonts_mut(|fonts| fonts.layout_job(job))
+                    };
+                    // Float the horizontal bar so egui can keep it at the
+                    // visible bottom as the outer editor scrolls vertically.
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle {
+                        floating_width: 5.0,
+                        dormant_background_opacity: 0.3,
+                        dormant_handle_opacity: 0.7,
+                        active_handle_opacity: 0.85,
+                        ..egui::style::ScrollStyle::floating()
                     };
                     let horizontal = egui::ScrollArea::horizontal()
                         .id_salt(("interactive-horizontal", self.side_generation[side], side))

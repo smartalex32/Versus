@@ -157,6 +157,70 @@ fn file_headers_match_folder_styles_and_elide_long_paths_on_the_left() {
 }
 
 #[test]
+fn file_scrollbars_show_at_rest_only_on_overflowing_axes() {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        let ctx = egui::Context::default();
+        set_theme(&ctx, theme);
+        let mut app = loaded_app();
+        app.session.file_view = Some(loaded_file_view());
+        let thumb_color = ctx.style_of(theme).visuals.widgets.inactive.fg_stroke.color;
+        let thumbs = |output: &egui::FullOutput| {
+            output
+                .shapes
+                .iter()
+                .filter_map(|shape| match &shape.shape {
+                    egui::Shape::Rect(rect) if rect.fill == thumb_color => Some(rect.rect),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let output = render(&mut app, &ctx, vec![]);
+        assert!(thumbs(&output).is_empty());
+        output.drop_without_applying_deltas();
+
+        let view = app.session.file_view.as_mut().unwrap();
+        view.comparison.as_mut().unwrap().rows = (1..=100)
+            .map(|number| {
+                test_file_row(
+                    Some((number, "wide line ".repeat(50))),
+                    Some((number, format!("line {number}"))),
+                    DirectoryEntryState::Different,
+                )
+            })
+            .collect();
+        view.content_widths = [3500.0, 300.0];
+        update_visible_file_rows(view, false);
+        let output = render(&mut app, &ctx, vec![]);
+        let thumbs = thumbs(&output);
+        output.drop_without_applying_deltas();
+        let (horizontal, vertical): (Vec<_>, Vec<_>) = thumbs
+            .into_iter()
+            .partition(|rect| rect.width() > rect.height());
+        assert_eq!(horizontal.len(), 1);
+        assert!(horizontal[0].center().x < 600.0);
+        assert_eq!(vertical.len(), 2);
+        assert_eq!(vertical[0].height(), vertical[1].height());
+
+        // Clicking the bottom of the left track should move both panes to EOF.
+        click(
+            &mut app,
+            &ctx,
+            egui::pos2(vertical[0].center().x, horizontal[0].top() - 5.0),
+        );
+        let output = render(&mut app, &ctx, vec![]);
+        let left_last_line = text_positions(&output, &"wide line ".repeat(50));
+        let right_last_line = text_positions(&output, "line 100");
+        assert_eq!(right_last_line.len(), 1);
+        assert!(
+            left_last_line
+                .iter()
+                .any(|pos| (pos.y - right_last_line[0].y).abs() < 0.1)
+        );
+        output.drop_without_applying_deltas();
+    }
+}
+
+#[test]
 fn scrolling_either_file_pane_keeps_line_rows_aligned() {
     for side in 0..2 {
         let ctx = egui::Context::default();

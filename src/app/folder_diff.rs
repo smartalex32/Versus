@@ -2,13 +2,13 @@
 
 use super::*;
 use crate::app::visuals::icons::{ToolbarIcon, icon_button, paint_icon};
-use crate::app::visuals::panels::{comparison_panel, empty_display, split_rect};
+use crate::app::visuals::panels::{comparison_panel, empty_display};
 use crate::app::visuals::status::format_size;
 use crate::app::visuals::status::{
     paint_status_icon, state_bar_color, state_color, state_label, status_icon,
     tree_row_accessible_label,
 };
-use crate::app::visuals::theme::{Palette, comparison_font};
+use crate::app::visuals::theme::{Palette, comparison_font, pane_scroll_style};
 
 impl VersusApp {
     pub(super) fn controls(&mut self, ui: &mut egui::Ui) {
@@ -134,6 +134,8 @@ impl VersusApp {
                     .session
                     .tree_scroll_y
                     .clamp(0.0, (rows.len() as f32 * row_height - body_height).max(0.0));
+                ui.spacing_mut().scroll = pane_scroll_style();
+                let middle = divider.center().x;
                 let output = egui::ScrollArea::vertical()
                     .id_salt(("linked-trees", self.session.scroll_generation))
                     .auto_shrink([false, false])
@@ -149,7 +151,8 @@ impl VersusApp {
                             );
                             let is_selected =
                                 self.session.selected.as_ref() == Some(&node.relative_path);
-                            for (side, half) in split_rect(rect).into_iter().enumerate() {
+                            let halves = [rect.with_max_x(middle), rect.with_min_x(middle)];
+                            for (side, half) in halves.into_iter().enumerate() {
                                 let entry = if side == 0 { &node.left } else { &node.right };
                                 let present = entry.exists;
                                 let response = ui.interact(

@@ -212,7 +212,9 @@ distinct state changes.
   across launches, with Dark the fallback for a missing or unknown preference.
   The app shall offer visible status legends, keyboard navigation and native
   accessibility descriptions for visible tree/file rows. File panes shall support
-  keyboard scrolling. Toolbar actions shall activate on release with press
+  keyboard scrolling. File and folder panes shall show a scrollbar on each
+  supported axis when content overflows, including while the pointer is away.
+  Toolbar actions shall activate on release with press
   feedback and tooltips.
 - **UI-02:** Zoom shall support buttons, reset, Ctrl/Command keyboard shortcuts
   and modified wheel input within 20–500%. Zoom shall persist between launches;
