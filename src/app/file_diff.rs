@@ -6,7 +6,7 @@ use crate::app::visuals::panels::{comparison_panel, empty_display, file_path_hea
 use crate::app::visuals::status::{
     file_line_accessible_label, paint_status_icon, side_name, state_color,
 };
-use crate::app::visuals::theme::{Palette, comparison_font};
+use crate::app::visuals::theme::{Palette, comparison_font, pane_scroll_style};
 
 impl VersusApp {
     pub(super) fn file_controls(&mut self, ui: &mut egui::Ui) {
@@ -125,10 +125,13 @@ impl VersusApp {
                     for side in [active_side, 1 - active_side] {
                         let column = &mut columns[side];
                         column.spacing_mut().item_spacing = Vec2::ZERO;
+                        column.spacing_mut().scroll = pane_scroll_style();
                         let output = egui::ScrollArea::both()
                             .id_salt(("file-lines", &view.paths, side))
+                            // The panes share a vertical offset and must have the
+                            // same height even when only one has wide lines.
                             .scroll_bar_visibility(
-                                egui::scroll_area::ScrollBarVisibility::AlwaysVisible,
+                                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeededWithReservedSpace,
                             )
                             .auto_shrink([false, false])
                             .max_height(height)

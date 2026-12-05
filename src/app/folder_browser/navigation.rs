@@ -4,7 +4,9 @@ use super::*;
 use crate::app::visuals::icons::paint_icon;
 use crate::app::visuals::status::format_size;
 use crate::app::visuals::status::{paint_status_icon, state_bar_color, state_color, status_icon};
-use crate::app::visuals::theme::{Palette, comparison_font, comparison_row_height};
+use crate::app::visuals::theme::{
+    Palette, comparison_font, comparison_row_height, pane_scroll_style,
+};
 
 pub(super) struct ListingJob {
     receiver: Receiver<Result<Vec<LazyDirectoryItem>, String>>,
@@ -122,6 +124,7 @@ impl FolderBrowser {
         let available = ui.available_height().max(80.0);
         let row_height = comparison_row_height(ui);
         let mut opened = None;
+        ui.spacing_mut().scroll = pane_scroll_style();
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt(("merge-folder-tree", side, self.source_generation[side]))
             .max_height(available - 5.0);

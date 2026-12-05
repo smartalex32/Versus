@@ -8,6 +8,8 @@ This guide records platform details that can be easy to break during dependency,
 
 `Cargo.toml` patches egui to [`vendor/egui`](../../vendor/egui). This fork contains local behavior changes and must remain a path patch so Cargo tracks its sources and rebuilds them. Do not replace it with a registry copy or treat the modified files as immutable cached dependency sources. When refreshing dependencies, preserve and revalidate both the egui changes and the vendored winit patch.
 
+The egui scroll area can reserve scrollbar space while painting bars only for overflowing axes. File Diff uses this to keep the linked viewports the same size when only one file has wide lines. The Merge editor uses it for its vertical scrollbar to keep text layout stable.
+
 The winit patch supplies native drag coordinates, including corrected Windows OLE by-value coordinates and storage-medium cleanup. Its rationale is recorded in [`docs/vendor-winit-drop-position.md`](../vendor-winit-drop-position.md). Preserve the patch on vendor refresh. Windows also samples the live native cursor relative to the app window during drag hover/drop, converting physical pixels to UI points; pane hit testing gives a current-frame forwarded position priority over a native sample. Linux selects X11/XWayland when `DISPLAY` is available for native file drops and keeps native Wayland when it is not.
 
 ## Release targets and Linux runtimes

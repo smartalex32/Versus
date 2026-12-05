@@ -234,6 +234,13 @@ pub(in crate::app) fn comparison_font(ctx: &egui::Context) -> FontId {
     egui::TextStyle::Monospace.resolve(&ctx.style_of(ctx.theme()))
 }
 
+pub(in crate::app) fn pane_scroll_style() -> egui::style::ScrollStyle {
+    egui::style::ScrollStyle {
+        foreground_color: true,
+        ..egui::style::ScrollStyle::solid()
+    }
+}
+
 pub(in crate::app) fn apply_theme(ctx: &egui::Context) {
     // Support literal Ctrl on every platform as well as the platform command key.
     ctx.options_mut(|options| {

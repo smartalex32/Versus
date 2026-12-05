@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::app::visuals::status::{file_line_accessible_label, side_name};
-use crate::app::visuals::theme::{Palette, comparison_font, comparison_row_height};
+use crate::app::visuals::theme::{
+    Palette, comparison_font, comparison_row_height, pane_scroll_style,
+};
 
 impl InteractiveView {
     pub(in crate::app) fn render_side(&mut self, ui: &mut egui::Ui, side: usize, height: f32) {
@@ -202,9 +204,12 @@ impl InteractiveView {
         }
         let row_height = comparison_row_height(ui);
         let palette = Palette::for_context(ui.ctx());
+        ui.spacing_mut().scroll = pane_scroll_style();
         let output = egui::ScrollArea::both()
             .id_salt(("two-way-readonly", self.side_generation[side], side))
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+            .scroll_bar_visibility(
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeededWithReservedSpace,
+            )
             .auto_shrink([false, false])
             .max_height(height)
             .vertical_scroll_offset(self.scroll[side])

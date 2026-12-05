@@ -121,6 +121,10 @@ pub enum ScrollBarVisibility {
     /// This is the default.
     VisibleWhenNeeded,
 
+    /// Show scroll bars only when needed, while reserving their space on every
+    /// enabled axis. Useful when linked scroll areas must have equal viewports.
+    VisibleWhenNeededWithReservedSpace,
+
     /// Always show the scroll bar, even if the contents fit in the container
     /// and there is no need to scroll.
     AlwaysVisible,
@@ -134,9 +138,10 @@ impl Default for ScrollBarVisibility {
 }
 
 impl ScrollBarVisibility {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::AlwaysHidden,
         Self::VisibleWhenNeeded,
+        Self::VisibleWhenNeededWithReservedSpace,
         Self::AlwaysVisible,
     ];
 }
@@ -744,17 +749,24 @@ impl ScrollArea {
 
         let show_bars: Vec2b = match scroll_bar_visibility {
             ScrollBarVisibility::AlwaysHidden => Vec2b::FALSE,
-            ScrollBarVisibility::VisibleWhenNeeded => state.show_scroll,
+            ScrollBarVisibility::VisibleWhenNeeded
+            | ScrollBarVisibility::VisibleWhenNeededWithReservedSpace => state.show_scroll,
             ScrollBarVisibility::AlwaysVisible => direction_enabled,
         };
 
-        let show_bars_factor = Vec2::new(
-            ctx.animate_bool_responsive(id.with("h"), show_bars[0]),
-            ctx.animate_bool_responsive(id.with("v"), show_bars[1]),
-        );
+        let reserve_bar_space =
+            scroll_bar_visibility == ScrollBarVisibility::VisibleWhenNeededWithReservedSpace;
+        let show_bars_factor = if reserve_bar_space {
+            direction_enabled.to_vec2()
+        } else {
+            Vec2::new(
+                ctx.animate_bool_responsive(id.with("h"), show_bars[0]),
+                ctx.animate_bool_responsive(id.with("v"), show_bars[1]),
+            )
+        };
 
         let scroll_style = ui.spacing().scroll;
-        let current_bar_use = if scroll_style.floating {
+        let current_bar_use = if scroll_style.floating && !reserve_bar_space {
             show_bars.to_vec2().yx() * scroll_style.allocated_width()
         } else {
             show_bars_factor.yx() * scroll_style.allocated_width()
@@ -1255,9 +1267,12 @@ impl Prepared {
 
         let show_scroll_this_frame = match scroll_bar_visibility {
             ScrollBarVisibility::AlwaysHidden => Vec2b::FALSE,
-            ScrollBarVisibility::VisibleWhenNeeded => content_is_too_large,
+            ScrollBarVisibility::VisibleWhenNeeded
+            | ScrollBarVisibility::VisibleWhenNeededWithReservedSpace => content_is_too_large,
             ScrollBarVisibility::AlwaysVisible => direction_enabled,
         };
+        let reserve_bar_space =
+            scroll_bar_visibility == ScrollBarVisibility::VisibleWhenNeededWithReservedSpace;
 
         // Avoid frame delay; start showing scroll bar right away:
         if show_scroll_this_frame[0] && show_bars_factor.x <= 0.0 {
@@ -1285,7 +1300,7 @@ impl Prepared {
             }
 
             let show_factor = show_bars_factor[d];
-            if show_factor == 0.0 {
+            if show_factor == 0.0 || (reserve_bar_space && !show_scroll_this_frame[d]) {
                 state.scroll_bar_interaction[d] = false;
                 continue;
             }
